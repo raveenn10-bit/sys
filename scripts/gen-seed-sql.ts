@@ -23,6 +23,8 @@ async function main() {
 
   const out: string[] = ['PRAGMA defer_foreign_keys = true;'];
   const tables = db.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid`)[0].values.map((r) => String(r[0]));
+  // Only ever applied to an unseeded DB: clear any half-finished seed first.
+  for (const t of [...tables].reverse()) out.push(`DELETE FROM "${t}";`);
   for (const t of tables) {
     const res = db.exec(`SELECT * FROM "${t}"`)[0];
     if (!res) continue;
@@ -31,6 +33,6 @@ async function main() {
   }
   fs.mkdirSync('seed', { recursive: true });
   fs.writeFileSync('seed/seed.sql', out.join('\n') + '\n');
-  console.log(`seed/seed.sql: ${out.length - 1} rows from ${tables.length} tables`);
+  console.log(`seed/seed.sql: ${out.length - 1 - tables.length} rows from ${tables.length} tables`);
 }
 main();
