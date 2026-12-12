@@ -1,0 +1,27 @@
+name = "sureshan-paint-erp"
+main = "worker/index.ts"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sureshan-paint-erp-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Optional R2 bucket for product photo uploads & cloud backups (free tier: 10 GB/month)
+# [[r2_buckets]]
+# binding = "STORAGE"
+# bucket_name = "sureshan-paint-erp-assets"
+
+[vars]
+APP_ENV = "production"
+TIMEZONE = "Asia/Colombo"
+CURRENCY = "LKR"
+ENABLE_DEMO_RESET = "false"
+PHASE_2_PUBLIC_CATALOG = "false"

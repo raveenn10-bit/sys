@@ -1,0 +1,76 @@
+import { Hono } from 'hono';
+import type { AppEnv, HonoVariables } from './types';
+import { authRoutes } from './routes/auth';
+import { branchRoutes } from './routes/branches';
+import { teamRoutes } from './routes/team';
+import { productRoutes } from './routes/products';
+import { posRoutes } from './routes/pos';
+import { transferRoutes } from './routes/transfers';
+import { customerRoutes } from './routes/customers';
+import { supplierRoutes } from './routes/suppliers';
+import { accountingRoutes } from './routes/accounting';
+import { loyaltyRoutes } from './routes/loyalty';
+import { dashboardRoutes } from './routes/dashboard';
+import { settingsRoutes } from './routes/settings';
+import { seedDatabase } from './seed';
+
+export function createApp() {
+  const app = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
+
+  // Security headers on all API responses
+  app.use('/api/*', async (c, next) => {
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    c.header('Cache-Control', 'no-store');
+  });
+
+  // Health & automatic first-boot demo seed check for development/staging
+  app.get('/api/health', async (c) => {
+    await seedDatabase(c.env.DB);
+    return c.json({
+      status: 'ok',
+      service: 'sureshan-paint-erp',
+      timezone: c.env.TIMEZONE || 'Asia/Colombo',
+      phase2_public_catalog: c.env.PHASE_2_PUBLIC_CATALOG === 'true',
+    });
+  });
+
+  // Mount Phase 01 ERP & POS Modules
+  app.route('/api/auth', authRoutes);
+  app.route('/api/branches', branchRoutes);
+  app.route('/api/team', teamRoutes);
+  app.route('/api/products', productRoutes);
+  app.route('/api/pos', posRoutes);
+  app.route('/api/transfers', transferRoutes);
+  app.route('/api/customers', customerRoutes);
+  app.route('/api/suppliers', supplierRoutes);
+  app.route('/api/accounting', accountingRoutes);
+  app.route('/api/loyalty', loyaltyRoutes);
+  app.route('/api/dashboard', dashboardRoutes);
+  app.route('/api/settings', settingsRoutes);
+
+  // Phase 02 Readiness: Public Online Catalog API (Disabled by default in Phase 01)
+  app.get('/api/public/catalog', async (c) => {
+    if (c.env.PHASE_2_PUBLIC_CATALOG !== 'true') {
+      return c.json(
+        { error: 'Phase 02 Public Showroom Catalog API is disabled in Phase 01' },
+        404
+      );
+    }
+    const products = await c.env.DB.prepare(
+      `SELECT p.id, p.sku, p.name, p.colour_code, p.colour_hex, p.size_label, p.default_retail_cents, p.image_url, b.name AS brand_name, cat.name AS category_name
+       FROM products p
+       LEFT JOIN brands b ON b.id = p.brand_id
+       LEFT JOIN categories cat ON cat.id = p.category_id
+       WHERE p.is_active = 1 AND p.publish_to_web = 1`
+    ).all();
+    return c.json({ products: products.results });
+  });
+
+  return app;
+}
+
+const app = createApp();
+export default app;

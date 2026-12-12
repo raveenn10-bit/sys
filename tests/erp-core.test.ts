@@ -1,0 +1,397 @@
+import { webcrypto } from 'node:crypto';
+if (!globalThis.crypto) (globalThis as unknown as { crypto: Crypto }).crypto = webcrypto as unknown as Crypto;
+import fs from 'node:fs';
+import path from 'node:path';
+import initSqlJs, { type Database as SqlJsDatabase } from 'sql.js';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../worker/index';
+import { createSqlJsD1Adapter } from '../worker/db';
+import { seedDatabase } from '../worker/seed';
+import type { AppEnv, D1DatabaseLike } from '../worker/types';
+
+let app: ReturnType<typeof createApp>;
+let env: AppEnv;
+let sqlite: SqlJsDatabase;
+let db: D1DatabaseLike;
+let adminToken = '';
+let cashierWkToken = '';
+
+async function api(method: string, urlPath: string, body?: unknown, token?: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const req = new Request(`http://localhost${urlPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const res = await app.fetch(req, env);
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, data: json };
+}
+
+beforeAll(async () => {
+  const SQL = await initSqlJs();
+  sqlite = new SQL.Database();
+  sqlite.run('PRAGMA foreign_keys = ON;');
+  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'migrations/0001_initial_schema.sql'), 'utf-8');
+  sqlite.exec(schemaSql);
+
+  db = createSqlJsD1Adapter(sqlite);
+  await seedDatabase(db);
+
+  env = {
+    DB: db,
+    APP_ENV: 'test',
+    TIMEZONE: 'Asia/Colombo',
+    CURRENCY: 'LKR',
+    ENABLE_DEMO_RESET: 'true',
+    PHASE_2_PUBLIC_CATALOG: 'false',
+  };
+  app = createApp();
+});
+
+describe('1. Authentication, 4-Digit PIN & Rate Limiting', () => {
+  it('logs in Super Admin with email & password and Cashier with 4-digit PIN', async () => {
+    const adminRes = await api('POST', '/api/auth/login', {
+      email: 'nishanhansana@gmail.com',
+      password: 'Admin@2026',
+    });
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.data.token).toBeTruthy();
+    adminToken = String(adminRes.data.token);
+
+    const pinRes = await api('POST', '/api/auth/pin-login', {
+      email: 'dilshan.wk@sureshanpaints.lk',
+      pin: '2222',
+    });
+    expect(pinRes.status).toBe(200);
+    expect(pinRes.data.token).toBeTruthy();
+    cashierWkToken = String(pinRes.data.token);
+  });
+
+  it('rejects unauthenticated requests and wrong PINs', async () => {
+    const unauth = await api('GET', '/api/dashboard/executive');
+    expect(unauth.status).toBe(401);
+
+    const badPin = await api('POST', '/api/auth/pin-login', {
+      email: 'dilshan.wk@sureshanpaints.lk',
+      pin: '9999',
+    });
+    expect(badPin.status).toBe(401);
+  });
+});
+
+describe('2. Server-Side RBAC & Strict Multi-Branch Isolation', () => {
+  it('blocks Cashier from accessing another branch via query param or payload manipulation', async () => {
+    const forbiddenDash = await api('GET', '/api/dashboard/executive?branch_id=br_maradagahamula', undefined, cashierWkToken);
+    expect(forbiddenDash.status).toBe(403);
+
+    const forbiddenAccounting = await api('GET', '/api/accounting/summary?branch_id=br_waikkala', undefined, cashierWkToken);
+    expect(forbiddenAccounting.status).toBe(403);
+
+    const forbiddenBatches = await api('GET', '/api/products/batches?branch_id=br_waikkala', undefined, cashierWkToken);
+    expect(forbiddenBatches.status).toBe(403);
+  });
+
+  it('hides purchase costs and profit fields from Cashiers in product listings', async () => {
+    const res = await api('GET', '/api/products?branch_id=br_waikkala', undefined, cashierWkToken);
+    expect(res.status).toBe(200);
+    const products = res.data.products as Record<string, unknown>[];
+    expect(products.length).toBeGreaterThan(0);
+    expect(products[0].default_cost_cents).toBeUndefined();
+  });
+
+  it('allows Super Admin to dynamically create unlimited new branches without code changes', async () => {
+    const createRes = await api(
+      'POST',
+      '/api/branches',
+      {
+        code: 'SPC-CHW',
+        name: 'Sureshan Paint Center — Chilaw',
+        branch_type: 'SHOWROOM',
+        address: 'Colombo Road, Chilaw',
+        phone: '0771343799',
+        invoice_prefix: 'CW',
+      },
+      adminToken
+    );
+    expect(createRes.status).toBe(201);
+    const branch = createRes.data.branch as Record<string, unknown>;
+    expect(branch.code).toBe('SPC-CHW');
+
+    const deact = await api('PATCH', `/api/branches/${branch.id}`, { is_active: false }, adminToken);
+    expect(deact.status).toBe(200);
+    expect((deact.data.branch as Record<string, unknown>).is_active).toBe(0);
+  });
+});
+
+describe('3. Fractional Inventory, Case/Pack/Single & FIFO Costing', () => {
+  it('deducts exact fractional base units (250ml Quarter + 350ml Custom) and prevents duplicate deduction on idempotent retry', async () => {
+    const before = await db
+      .prepare(`SELECT on_hand_milli FROM branch_inventory WHERE branch_id = 'br_waikkala' AND product_id = 'prod_thinner_nc'`)
+      .first<{ on_hand_milli: number }>();
+
+    const invRes = await api(
+      'POST',
+      '/api/pos/invoices',
+      {
+        branch_id: 'br_waikkala',
+        customer_id: 'cust_walkin',
+        price_tier: 'RETAIL',
+        items: [
+          { product_id: 'prod_thinner_nc', selling_unit_id: 'su_thn_250', qty_milli: 1000 },
+          { product_id: 'prod_thinner_nc', qty_milli: 350_000, custom_base_qty_milli: 350_000 },
+        ],
+        payments: [{ method: 'CASH', amount_cents: 100000 }],
+        idempotency_key: 'idem_frac_test_001',
+      },
+      adminToken
+    );
+    expect(invRes.status).toBe(201);
+
+    const after = await db
+      .prepare(`SELECT on_hand_milli FROM branch_inventory WHERE branch_id = 'br_waikkala' AND product_id = 'prod_thinner_nc'`)
+      .first<{ on_hand_milli: number }>();
+
+    expect((before?.on_hand_milli ?? 0) - (after?.on_hand_milli ?? 0)).toBe(600_000);
+
+    const retryRes = await api(
+      'POST',
+      '/api/pos/invoices',
+      {
+        branch_id: 'br_waikkala',
+        customer_id: 'cust_walkin',
+        price_tier: 'RETAIL',
+        items: [{ product_id: 'prod_thinner_nc', selling_unit_id: 'su_thn_250', qty_milli: 1000 }],
+        payments: [{ method: 'CASH', amount_cents: 100000 }],
+        idempotency_key: 'idem_frac_test_001',
+      },
+      adminToken
+    );
+    expect(retryRes.status).toBe(200);
+    expect(retryRes.data.idempotent_replay).toBe(true);
+
+    const afterRetry = await db
+      .prepare(`SELECT on_hand_milli FROM branch_inventory WHERE branch_id = 'br_waikkala' AND product_id = 'prod_thinner_nc'`)
+      .first<{ on_hand_milli: number }>();
+    expect(afterRetry?.on_hand_milli).toBe(after?.on_hand_milli);
+  });
+
+  it('allocates FIFO batch costs accurately across two differently-priced batches', async () => {
+    const invRes = await api(
+      'POST',
+      '/api/pos/invoices',
+      {
+        branch_id: 'br_waikkala',
+        customer_id: 'cust_nimal',
+        price_tier: 'RETAIL',
+        items: [{ product_id: 'prod_dulux_ws_4l', qty_milli: 20_000 }],
+        payments: [{ method: 'BANK_TRANSFER', amount_cents: 21900000 }],
+        idempotency_key: 'idem_fifo_test_002',
+      },
+      adminToken
+    );
+    expect(invRes.status).toBe(201);
+    const invoice = invRes.data.invoice as Record<string, number>;
+    expect(invoice.cogs_cents).toBe(16_480_000);
+    expect(invoice.gross_profit_cents).toBe(invoice.total_cents - 16_480_000);
+  });
+
+  it('prevents negative stock atomically when requested quantity exceeds available stock', async () => {
+    const failRes = await api(
+      'POST',
+      '/api/pos/invoices',
+      {
+        branch_id: 'br_waikkala',
+        customer_id: 'cust_walkin',
+        price_tier: 'RETAIL',
+        items: [{ product_id: 'prod_dulux_ws_4l', qty_milli: 50_000 }],
+        payments: [{ method: 'CASH', amount_cents: 60000000 }],
+      },
+      adminToken
+    );
+    expect(failRes.status).toBe(409);
+    expect(String(failRes.data.error)).toContain('INSUFFICIENT_STOCK');
+  });
+
+  it('unpacks Case into opened loose stock without double-counting total on_hand stock', async () => {
+    const before = await db
+      .prepare(`SELECT on_hand_milli, opened_bulk_milli FROM branch_inventory WHERE branch_id = 'br_waikkala' AND product_id = 'prod_brush_2in'`)
+      .first<{ on_hand_milli: number; opened_bulk_milli: number }>();
+
+    const unpackRes = await api(
+      'POST',
+      '/api/products/unpack',
+      {
+        branch_id: 'br_waikkala',
+        product_id: 'prod_brush_2in',
+        selling_unit_id: 'su_brs_case',
+        containers_to_open: 1,
+        notes: 'Opened 1 master case for counter display',
+      },
+      adminToken
+    );
+    expect(unpackRes.status).toBe(200);
+
+    const after = await db
+      .prepare(`SELECT on_hand_milli, opened_bulk_milli FROM branch_inventory WHERE branch_id = 'br_waikkala' AND product_id = 'prod_brush_2in'`)
+      .first<{ on_hand_milli: number; opened_bulk_milli: number }>();
+
+    expect(after?.on_hand_milli).toBe(before?.on_hand_milli);
+    expect((after?.opened_bulk_milli ?? 0) - (before?.opened_bulk_milli ?? 0)).toBe(120_000);
+  });
+});
+
+describe('4. Inter-Branch Stock Transfers, Partial Receiving & Cost Preservation', () => {
+  it('tracks in-transit inventory on dispatch, preserves batch cost on partial/full receive, and never posts revenue', async () => {
+    const revBefore = await db
+      .prepare(`SELECT COALESCE(SUM(amount_cents),0) AS rev FROM financial_transactions WHERE txn_type = 'SALE_REVENUE'`)
+      .first<{ rev: number }>();
+
+    const createRes = await api(
+      'POST',
+      '/api/transfers',
+      {
+        source_branch_id: 'br_negombo_wh',
+        destination_branch_id: 'br_maradagahamula',
+        notes: 'Urgent showroom refill',
+        items: [{ product_id: 'prod_dulux_ws_4l', requested_qty_milli: 10_000 }],
+      },
+      adminToken
+    );
+    expect(createRes.status).toBe(201);
+    const trfId = String((createRes.data.transfer as Record<string, unknown>).id);
+
+    expect((await api('POST', `/api/transfers/${trfId}/approve`, {}, adminToken)).status).toBe(200);
+    expect((await api('POST', `/api/transfers/${trfId}/dispatch`, {}, adminToken)).status).toBe(200);
+
+    const inTransitRow = await db
+      .prepare(`SELECT in_transit_milli FROM branch_inventory WHERE branch_id = 'br_maradagahamula' AND product_id = 'prod_dulux_ws_4l'`)
+      .first<{ in_transit_milli: number }>();
+    expect(inTransitRow?.in_transit_milli).toBe(10_000);
+
+    const itemRow = await db
+      .prepare(`SELECT id, preserved_unit_cost_cents FROM stock_transfer_items WHERE transfer_id = ?`)
+      .bind(trfId)
+      .first<{ id: string; preserved_unit_cost_cents: number }>();
+    expect(itemRow?.preserved_unit_cost_cents).toBe(810_000);
+
+    const partialRes = await api(
+      'POST',
+      `/api/transfers/${trfId}/receive`,
+      {
+        items: [{ transfer_item_id: itemRow!.id, received_qty_milli: 8_000, damaged_qty_milli: 1_000, discrepancy_notes: '1 tin dented' }],
+      },
+      adminToken
+    );
+    expect(partialRes.status).toBe(200);
+    expect(partialRes.data.status).toBe('PARTIALLY_RECEIVED');
+
+    const finalRes = await api(
+      'POST',
+      `/api/transfers/${trfId}/receive`,
+      { items: [{ transfer_item_id: itemRow!.id, received_qty_milli: 1_000, damaged_qty_milli: 0 }] },
+      adminToken
+    );
+    expect(finalRes.status).toBe(200);
+    expect(finalRes.data.status).toBe('RECEIVED');
+
+    const dupRes = await api(
+      'POST',
+      `/api/transfers/${trfId}/receive`,
+      { items: [{ transfer_item_id: itemRow!.id, received_qty_milli: 1_000 }] },
+      adminToken
+    );
+    expect(dupRes.status).toBe(409);
+
+    const revAfter = await db
+      .prepare(`SELECT COALESCE(SUM(amount_cents),0) AS rev FROM financial_transactions WHERE txn_type = 'SALE_REVENUE'`)
+      .first<{ rev: number }>();
+    expect(revAfter?.rev).toBe(revBefore?.rev);
+  });
+});
+
+describe('5. Credit Limits, Repayments, Accounting P&L, Configurable Branding & Phase 02 Gate', () => {
+  it('enforces customer credit limit and never double-counts credit repayments as new sales revenue', async () => {
+    const creditSale = await api(
+      'POST',
+      '/api/pos/invoices',
+      {
+        branch_id: 'br_waikkala',
+        customer_id: 'cust_nimal',
+        price_tier: 'RETAIL',
+        items: [{ product_id: 'prod_dulux_ws_10l', qty_milli: 10_000 }],
+        payments: [{ method: 'CREDIT', amount_cents: 25500000 }],
+      },
+      adminToken
+    );
+    expect(creditSale.status).toBe(201);
+
+    // Next credit sale exceeding Nimal's 350k limit must fail
+    const exceedRes = await api(
+      'POST',
+      '/api/pos/invoices',
+      {
+        branch_id: 'br_waikkala',
+        customer_id: 'cust_nimal',
+        price_tier: 'RETAIL',
+        items: [{ product_id: 'prod_dulux_ws_10l', qty_milli: 5_000 }],
+        payments: [{ method: 'CREDIT', amount_cents: 12750000 }],
+      },
+      adminToken
+    );
+    expect(exceedRes.status).toBe(400);
+    expect(String(exceedRes.data.error)).toContain('CREDIT_LIMIT_EXCEEDED');
+
+    const revBeforePay = await db
+      .prepare(`SELECT COALESCE(SUM(amount_cents),0) AS rev FROM financial_transactions WHERE txn_type = 'SALE_REVENUE'`)
+      .first<{ rev: number }>();
+
+    const payRes = await api(
+      'POST',
+      '/api/customers/cust_nimal/payments',
+      { branch_id: 'br_waikkala', payment_method: 'CASH', amount_cents: 10_000_000 },
+      adminToken
+    );
+    expect(payRes.status).toBe(201);
+
+    const revAfterPay = await db
+      .prepare(`SELECT COALESCE(SUM(amount_cents),0) AS rev FROM financial_transactions WHERE txn_type = 'SALE_REVENUE'`)
+      .first<{ rev: number }>();
+    expect(revAfterPay?.rev).toBe(revBeforePay?.rev);
+  });
+
+  it('calculates consistent P&L (Gross Profit = Net Sales - Net COGS, Net Operating Profit = GP + Other - OpEx)', async () => {
+    const res = await api('GET', '/api/accounting/summary?branch_id=ALL', undefined, adminToken);
+    expect(res.status).toBe(200);
+    const pnl = res.data.pnl as Record<string, number>;
+    expect(pnl.gross_profit_cents).toBe(pnl.net_sales_cents - pnl.net_cogs_cents);
+    expect(pnl.net_operating_profit_cents).toBe(
+      pnl.gross_profit_cents + pnl.other_income_cents - pnl.operating_expenses_cents
+    );
+  });
+
+  it('supports switching business branding dynamically to Abhineth Paint Center via Settings', async () => {
+    const upd = await api(
+      'PATCH',
+      '/api/settings',
+      { name: 'Abhineth Paint Center', logo_url: '/assets/abhineth-logo.webp' },
+      adminToken
+    );
+    expect(upd.status).toBe(200);
+    expect((upd.data.settings as Record<string, unknown>).name).toBe('Abhineth Paint Center');
+
+    await api('PATCH', '/api/settings', { name: 'Sureshan Paint Center', logo_url: null }, adminToken);
+  });
+
+  it('keeps Phase 02 Public Catalog API disabled in Phase 01', async () => {
+    const res = await api('GET', '/api/public/catalog');
+    expect(res.status).toBe(404);
+  });
+});

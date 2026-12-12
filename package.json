@@ -1,0 +1,46 @@
+{
+  "name": "sureshan-paint-erp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Next-Generation Multi-Branch Cloud POS & ERP System for Sureshan Paint Center (configurable for Abhineth Paint Center)",
+  "scripts": {
+    "dev": "vite",
+    "dev:api": "tsx worker/local-server.ts",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply sureshan-paint-erp-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply sureshan-paint-erp-db --remote",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "framer-motion": "^11.15.0",
+    "hono": "^4.6.14",
+    "lucide-react": "^0.468.0",
+    "recharts": "^2.15.0",
+    "tailwind-merge": "^2.6.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20241205.0",
+    "@hono/node-server": "^1.13.7",
+    "@types/node": "^20.17.9",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/sql.js": "^1.16.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sql.js": "^1.17.0",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}
