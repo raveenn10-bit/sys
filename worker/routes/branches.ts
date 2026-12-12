@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { AppEnv, HonoVariables } from '../types';
 import { assertBranchAccess, recordAuditLog, requireAuth, requirePermission } from '../middleware/auth';
 import { generateId } from '../services/money';
+import { updateColumns, removedTag } from '../services/crud';
+
 
 export const branchRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 
@@ -29,7 +31,7 @@ branchRoutes.get('/', async (c) => {
       (SELECT COALESCE(SUM(bi.on_hand_milli * p.default_cost_cents / 1000), 0)
        FROM branch_inventory bi JOIN products p ON p.id = bi.product_id WHERE bi.branch_id = b.id) AS stock_value_cents
     FROM branches b
-    WHERE b.business_id = ?
+    WHERE b.business_id = ? AND b.code NOT LIKE '%~del-%'
   `;
   const params: unknown[] = [user.business_id];
   if (!user.can_access_all_branches && user.role_slug !== 'super_admin') {
@@ -150,4 +152,24 @@ branchRoutes.patch('/:id', requirePermission('branches', 'edit'), async (c) => {
 
   const updated = await c.env.DB.prepare(`SELECT * FROM branches WHERE id = ?`).bind(branchId).first();
   return c.json({ branch: updated });
+});
+
+branchRoutes.delete('/:id', requirePermission('branches', 'delete'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const br = await c.env.DB.prepare(`SELECT code, name FROM branches WHERE id = ? AND business_id = ? AND code NOT LIKE '%~del-%'`)
+    .bind(id, user.business_id)
+    .first<{ code: string; name: string }>();
+  if (!br) return c.json({ error: 'Branch not found' }, 404);
+  const remaining = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM branches WHERE business_id = ? AND is_active = 1 AND id <> ? AND code NOT LIKE '%~del-%'`
+  )
+    .bind(user.business_id, id)
+    .first<{ n: number }>();
+  if (Number(remaining?.n ?? 0) === 0) return c.json({ error: 'At least one active branch is required' }, 400);
+  await c.env.DB.prepare(`UPDATE branches SET is_active = 0, code = ?, updated_at = datetime('now') WHERE id = ? AND business_id = ?`)
+    .bind(`${br.code}~del-${removedTag()}`, id, user.business_id)
+    .run();
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'DELETE_BRANCH', entityType: 'BRANCH', entityId: id, details: { name: br.name } });
+  return c.json({ success: true });
 });

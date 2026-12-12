@@ -9,6 +9,8 @@ import {
 } from '../middleware/auth';
 import { getDefaultBranchCashAccount, postFinancialTransaction } from '../services/accounting';
 import { generateId } from '../services/money';
+import { updateColumns, removedTag } from '../services/crud';
+
 
 export const customerRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 customerRoutes.use('*', requireAuth);
@@ -251,4 +253,50 @@ customerRoutes.get('/:id/statement', requirePermission('customers', 'view'), asy
   ]);
   if (!customer) return c.json({ error: 'Customer not found' }, 404);
   return c.json({ customer, invoices: invoices.results, payments: payments.results });
+});
+
+customerRoutes.patch('/:id', requirePermission('customers', 'edit'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const parsed = z
+    .object({
+      name: z.string().min(2).optional(),
+      phone: z.string().min(7).optional(),
+      whatsapp: z.string().nullable().optional(),
+      email: z.string().email().nullable().optional().or(z.literal('')),
+      address: z.string().nullable().optional(),
+      customer_type: z.enum(['RETAIL', 'WHOLESALE', 'CONTRACTOR', 'SPECIAL']).optional(),
+      category: z.string().optional(),
+      route: z.string().nullable().optional(),
+      discount_bps: z.number().int().min(0).max(5000).optional(),
+      credit_limit_cents: z.number().int().min(0).optional(),
+      credit_period_days: z.number().int().min(0).max(365).optional(),
+      notes: z.string().nullable().optional(),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Invalid customer data' }, 400);
+  const d = { ...parsed.data, phone: parsed.data.phone?.replace(/\s+/g, ''), email: parsed.data.email === '' ? null : parsed.data.email };
+  if (d.phone) {
+    const dup = await c.env.DB.prepare(`SELECT id FROM customers WHERE business_id = ? AND phone = ? AND is_active = 1 AND id <> ?`)
+      .bind(user.business_id, d.phone, id)
+      .first();
+    if (dup) return c.json({ error: 'Another customer already uses this phone number' }, 409);
+  }
+  await updateColumns(c.env.DB, 'customers', id, user.business_id, d);
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'UPDATE_CUSTOMER', entityType: 'CUSTOMER', entityId: id, details: d });
+  return c.json({ success: true });
+});
+
+customerRoutes.delete('/:id', requirePermission('customers', 'delete'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const cust = await c.env.DB.prepare(`SELECT code, name FROM customers WHERE id = ? AND business_id = ? AND is_active = 1`)
+    .bind(id, user.business_id)
+    .first<{ code: string; name: string }>();
+  if (!cust) return c.json({ error: 'Customer not found' }, 404);
+  await c.env.DB.prepare(`UPDATE customers SET is_active = 0, code = ?, updated_at = datetime('now') WHERE id = ? AND business_id = ?`)
+    .bind(`${cust.code}~del-${removedTag()}`, id, user.business_id)
+    .run();
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'DELETE_CUSTOMER', entityType: 'CUSTOMER', entityId: id, details: { name: cust.name } });
+  return c.json({ success: true });
 });

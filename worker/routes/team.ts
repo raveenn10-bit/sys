@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AppEnv, HonoVariables } from '../types';
 import { hashSecret, recordAuditLog, requireAuth, requirePermission } from '../middleware/auth';
 import { generateId } from '../services/money';
+import { removedTag } from '../services/crud';
 
 export const teamRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 teamRoutes.use('*', requireAuth);
@@ -75,7 +76,7 @@ teamRoutes.get('/users', requirePermission('team', 'view'), async (c) => {
             (SELECT COUNT(*) FROM sales_invoices si WHERE si.cashier_id = u.id AND si.status <> 'VOIDED') AS invoice_count
      FROM users u
      JOIN roles r ON r.id = u.role_id
-     WHERE u.business_id = ?
+     WHERE u.business_id = ? AND u.email NOT LIKE '%@removed.local'
      ORDER BY u.created_at ASC`
   )
     .bind(user.business_id)
@@ -154,12 +155,22 @@ teamRoutes.patch('/users/:id', requirePermission('team', 'edit'), async (c) => {
       is_active: z.boolean().optional(),
       branch_ids: z.array(z.string()).optional(),
       new_pin: z.string().regex(/^\d{4}$/).optional(),
+      email: z.string().email().optional(),
+      new_password: z.string().min(6).optional(),
     })
     .safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) return c.json({ error: 'Invalid user update' }, 400);
 
   const d = parsed.data;
+  if (targetId === user.id && (d.is_active === false || (d.role_id && d.role_id !== user.role_id))) {
+    return c.json({ error: 'You cannot deactivate yourself or change your own role' }, 400);
+  }
+  if (d.email) {
+    const dup = await c.env.DB.prepare(`SELECT id FROM users WHERE email = ? AND id <> ?`).bind(d.email.toLowerCase(), targetId).first();
+    if (dup) return c.json({ error: 'Email already used by another employee' }, 409);
+  }
   const pinHash = d.new_pin ? await hashSecret(d.new_pin, 10_000) : null;
+  const pwHash = d.new_password ? await hashSecret(d.new_password, 10_000) : null;
 
   await c.env.DB.prepare(
     `UPDATE users SET
@@ -168,6 +179,8 @@ teamRoutes.patch('/users/:id', requirePermission('team', 'edit'), async (c) => {
       role_id = COALESCE(?, role_id),
       is_active = COALESCE(?, is_active),
       pin_hash = COALESCE(?, pin_hash),
+      email = COALESCE(?, email),
+      password_hash = COALESCE(?, password_hash),
       updated_at = datetime('now')
      WHERE id = ? AND business_id = ?`
   )
@@ -177,10 +190,15 @@ teamRoutes.patch('/users/:id', requirePermission('team', 'edit'), async (c) => {
       d.role_id ?? null,
       d.is_active !== undefined ? (d.is_active ? 1 : 0) : null,
       pinHash,
+      d.email ? d.email.toLowerCase() : null,
+      pwHash,
       targetId,
       user.business_id
     )
     .run();
+  if (pwHash || d.is_active === false) {
+    await c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ? AND user_id <> ?`).bind(targetId, user.id).run();
+  }
 
   if (d.branch_ids) {
     await c.env.DB.prepare(`DELETE FROM user_branches WHERE user_id = ?`).bind(targetId).run();
@@ -206,3 +224,89 @@ teamRoutes.get('/audit-logs', requirePermission('team', 'view'), async (c) => {
     .all();
   return c.json({ logs: rows.results });
 });
+
+// Remove employee (history such as invoices keeps their name; login is disabled for good)
+teamRoutes.delete('/users/:id', requirePermission('team', 'delete'), async (c) => {
+  const user = c.get('user');
+  const targetId = c.req.param('id') ?? '';
+  if (targetId === user.id) return c.json({ error: 'You cannot remove your own account' }, 400);
+  const target = await c.env.DB.prepare(
+    `SELECT u.full_name, r.slug FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.business_id = ? AND u.email NOT LIKE '%@removed.local'`
+  )
+    .bind(targetId, user.business_id)
+    .first<{ full_name: string; slug: string }>();
+  if (!target) return c.json({ error: 'Employee not found' }, 404);
+  if (target.slug === 'super_admin') {
+    const admins = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM users u JOIN roles r ON r.id = u.role_id
+       WHERE u.business_id = ? AND r.slug = 'super_admin' AND u.is_active = 1 AND u.email NOT LIKE '%@removed.local'`
+    )
+      .bind(user.business_id)
+      .first<{ n: number }>();
+    if (Number(admins?.n ?? 0) <= 1) return c.json({ error: 'The last Super Admin cannot be removed' }, 400);
+  }
+  await c.env.DB.prepare(
+    `UPDATE users SET is_active = 0, email = ?, pin_hash = NULL, updated_at = datetime('now') WHERE id = ? AND business_id = ?`
+  )
+    .bind(`deleted-${targetId}-${removedTag()}@removed.local`, targetId, user.business_id)
+    .run();
+  await c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(targetId).run();
+  await c.env.DB.prepare(`DELETE FROM user_branches WHERE user_id = ?`).bind(targetId).run();
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'DELETE_USER', entityType: 'USER', entityId: targetId, details: { name: target.full_name } });
+  return c.json({ success: true });
+});
+
+teamRoutes.patch('/roles/:id', requirePermission('team', 'edit'), async (c) => {
+  const user = c.get('user');
+  const roleId = c.req.param('id') ?? '';
+  const parsed = z
+    .object({
+      name: z.string().min(2).max(60).optional(),
+      description: z.string().nullable().optional(),
+      can_access_all_branches: z.boolean().optional(),
+      can_view_cost_and_profit: z.boolean().optional(),
+      permissions: z.record(z.array(z.enum(['view', 'create', 'edit', 'approve', 'delete', 'export']))).optional(),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Invalid role definition' }, 400);
+  const role = await c.env.DB.prepare(`SELECT slug FROM roles WHERE id = ? AND business_id = ?`).bind(roleId, user.business_id).first<{ slug: string }>();
+  if (!role) return c.json({ error: 'Role not found' }, 404);
+  if (role.slug === 'super_admin') return c.json({ error: 'Super Admin always has full access and cannot be edited' }, 400);
+  const d = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE roles SET name = COALESCE(?, name), description = COALESCE(?, description),
+       can_access_all_branches = COALESCE(?, can_access_all_branches), can_view_cost_and_profit = COALESCE(?, can_view_cost_and_profit),
+       permissions_json = COALESCE(?, permissions_json), updated_at = datetime('now')
+     WHERE id = ? AND business_id = ?`
+  )
+    .bind(
+      d.name ?? null,
+      d.description ?? null,
+      d.can_access_all_branches === undefined ? null : d.can_access_all_branches ? 1 : 0,
+      d.can_view_cost_and_profit === undefined ? null : d.can_view_cost_and_profit ? 1 : 0,
+      d.permissions ? JSON.stringify(d.permissions) : null,
+      roleId,
+      user.business_id
+    )
+    .run();
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'UPDATE_ROLE', entityType: 'ROLE', entityId: roleId, details: d });
+  return c.json({ success: true });
+});
+
+teamRoutes.delete('/roles/:id', requirePermission('team', 'delete'), async (c) => {
+  const user = c.get('user');
+  const roleId = c.req.param('id') ?? '';
+  const role = await c.env.DB.prepare(`SELECT slug, name FROM roles WHERE id = ? AND business_id = ?`).bind(roleId, user.business_id).first<{ slug: string; name: string }>();
+  if (!role) return c.json({ error: 'Role not found' }, 404);
+  if (role.slug === 'super_admin') return c.json({ error: 'Super Admin role cannot be removed' }, 400);
+  const inUse = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role_id = ? AND email NOT LIKE '%@removed.local'`).bind(roleId).first<{ n: number }>();
+  if (Number(inUse?.n ?? 0) > 0) return c.json({ error: 'Move employees to another role before removing this role' }, 409);
+  try {
+    await c.env.DB.prepare(`DELETE FROM roles WHERE id = ? AND business_id = ?`).bind(roleId, user.business_id).run();
+  } catch {
+    return c.json({ error: 'Role is still referenced by old records and cannot be removed' }, 409);
+  }
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'DELETE_ROLE', entityType: 'ROLE', entityId: roleId, details: { name: role.name } });
+  return c.json({ success: true });
+});
+

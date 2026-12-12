@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Plus, Power } from 'lucide-react';
+import { Building2, Plus, Power, Pencil, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatLkr } from '../lib/format';
-import { Badge, Button, Card, Modal, useToast } from '../components/ui';
+import { Badge, Button, Card, ConfirmRemoveModal, EditRecordModal, Modal, useToast } from '../components/ui';
+import type { EditField } from '../components/ui';
 
 export function BranchesPage({ onBranchesChanged }: { onBranchesChanged: () => void }) {
   const [branches, setBranches] = useState<Record<string, unknown>[]>([]);
@@ -14,6 +15,30 @@ export function BranchesPage({ onBranchesChanged }: { onBranchesChanged: () => v
   const [phone, setPhone] = useState('0771343737');
   const [prefix, setPrefix] = useState('');
   const { pushToast } = useToast();
+  const [editBr, setEditBr] = useState<Record<string, unknown> | null>(null);
+  const [removeBr, setRemoveBr] = useState<Record<string, unknown> | null>(null);
+  async function saveBr(payload: Record<string, unknown>) {
+    try {
+      await apiFetch(`/api/branches/${encodeURIComponent(String(editBr?.id))}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      pushToast({ type: 'success', title: 'Branch Updated' });
+      setEditBr(null);
+      load();
+      onBranchesChanged();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Update Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
+  async function confirmRemoveBr() {
+    try {
+      await apiFetch(`/api/branches/${encodeURIComponent(String(removeBr?.id))}`, { method: 'DELETE' });
+      pushToast({ type: 'success', title: 'Branch Removed' });
+      setRemoveBr(null);
+      load();
+      onBranchesChanged();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Remove Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
 
   async function load() {
     const res = await apiFetch<{ branches: Record<string, unknown>[] }>('/api/branches');
@@ -91,7 +116,13 @@ export function BranchesPage({ onBranchesChanged }: { onBranchesChanged: () => v
                 <b className="font-mono text-blue-600 dark:text-gold-400">{formatLkr(Number(b.lifetime_sales_cents || 0))}</b>
               </div>
             </div>
-            <div className="flex justify-end pt-2">
+            <div className="flex justify-end gap-1.5 pt-2">
+                      <Button size="sm" variant="secondary" onClick={() => setEditBr(b)}>
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveBr(b)}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
               <Button size="sm" variant="secondary" onClick={() => toggleBranch(b)}>
                 <Power className="w-3.5 h-3.5" /> {Number(b.is_active) === 1 ? 'Deactivate' : 'Activate'}
               </Button>
@@ -118,6 +149,29 @@ export function BranchesPage({ onBranchesChanged }: { onBranchesChanged: () => v
           </div>
         </form>
       </Modal>
+      <EditRecordModal
+        open={Boolean(editBr)}
+        title={`Edit Branch: ${String(editBr?.name || '')}`}
+        fields={[
+          { key: 'name', label: 'Branch Name', required: true },
+          { key: 'code', label: 'Code', required: true },
+          { key: 'branch_type', label: 'Type', type: 'select', required: true, options: ['SHOWROOM', 'SHOP', 'WAREHOUSE', 'HQ'].map((v) => ({ value: v, label: v })) },
+          { key: 'invoice_prefix', label: 'Invoice Prefix', required: true },
+          { key: 'phone', label: 'Phone', required: true },
+          { key: 'opening_hours', label: 'Opening Hours', required: true },
+          { key: 'address', label: 'Address', type: 'textarea', required: true },
+        ] as EditField[]}
+        initial={editBr}
+        onClose={() => setEditBr(null)}
+        onSave={saveBr}
+      />
+      <ConfirmRemoveModal
+        open={Boolean(removeBr)}
+        name={String(removeBr?.name || '')}
+        onClose={() => setRemoveBr(null)}
+        onConfirm={confirmRemoveBr}
+      />
+
     </div>
   );
 }

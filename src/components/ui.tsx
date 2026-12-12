@@ -235,3 +235,176 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     </ToastContext.Provider>
   );
 }
+
+/* ---------------------------------------------------------------------------
+   Generic record editor + remove confirmation (used across ERP modules)
+--------------------------------------------------------------------------- */
+export type EditField = {
+  key: string;
+  label: string;
+  type?: 'text' | 'email' | 'number' | 'money' | 'select' | 'textarea' | 'password' | 'pin';
+  options?: Array<{ value: string; label: string }>;
+  required?: boolean;
+  placeholder?: string;
+  /** omit from payload when left empty (e.g. new password / PIN) */
+  optional?: boolean;
+};
+
+const fieldClass =
+  'mt-1 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-navy-600 bg-white dark:bg-navy-950 text-sm';
+
+export function EditRecordModal({
+  open,
+  title,
+  fields,
+  initial,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  title: string;
+  fields: EditField[];
+  initial: Record<string, unknown> | null;
+  onClose: () => void;
+  onSave: (payload: Record<string, unknown>) => Promise<void>;
+}) {
+  const [values, setValues] = React.useState<Record<string, string>>({});
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!initial) return;
+    const v: Record<string, string> = {};
+    for (const f of fields) {
+      const raw = initial[f.key];
+      if (f.optional) v[f.key] = '';
+      else if (f.type === 'money') v[f.key] = raw == null ? '' : (Number(raw) / 100).toString();
+      else v[f.key] = raw == null ? '' : String(raw);
+    }
+    setValues(v);
+  }, [initial]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const payload: Record<string, unknown> = {};
+    for (const f of fields) {
+      const v = (values[f.key] ?? '').trim();
+      if (f.optional && v === '') continue;
+      if (f.type === 'number') payload[f.key] = Number(v || 0);
+      else if (f.type === 'money') payload[f.key] = Math.round(Number(v || 0) * 100);
+      else payload[f.key] = v === '' && !f.required ? null : v;
+    }
+    setSaving(true);
+    try {
+      await onSave(payload);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal open={open} onClose={onClose} title={title}>
+      <form onSubmit={submit} className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {fields.map((f) => (
+            <label key={f.key} className={clsx('block text-xs font-semibold', f.type === 'textarea' && 'sm:col-span-2')}>
+              {f.label}
+              {f.required && <span className="text-rose-500"> *</span>}
+              {f.type === 'select' ? (
+                <select
+                  className={fieldClass}
+                  value={values[f.key] ?? ''}
+                  required={f.required}
+                  onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                >
+                  {!f.required && <option value="">—</option>}
+                  {(f.options || []).map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : f.type === 'textarea' ? (
+                <textarea
+                  rows={3}
+                  className={fieldClass}
+                  value={values[f.key] ?? ''}
+                  placeholder={f.placeholder}
+                  onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                />
+              ) : (
+                <input
+                  className={clsx(fieldClass, (f.type === 'number' || f.type === 'money' || f.type === 'pin') && 'font-mono')}
+                  type={f.type === 'money' || f.type === 'number' ? 'number' : f.type === 'pin' ? 'text' : f.type || 'text'}
+                  inputMode={f.type === 'pin' ? 'numeric' : undefined}
+                  pattern={f.type === 'pin' ? '\\d{4}' : undefined}
+                  maxLength={f.type === 'pin' ? 4 : undefined}
+                  minLength={f.type === 'password' ? 6 : undefined}
+                  step={f.type === 'money' ? '0.01' : undefined}
+                  min={f.type === 'money' || f.type === 'number' ? 0 : undefined}
+                  required={f.required}
+                  placeholder={f.placeholder}
+                  value={values[f.key] ?? ''}
+                  onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                />
+              )}
+            </label>
+          ))}
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="gold" disabled={saving}>
+            {saving ? 'Saving…' : 'Save Changes'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function ConfirmRemoveModal({
+  open,
+  name,
+  note,
+  onClose,
+  onConfirm,
+}: {
+  open: boolean;
+  name: string;
+  note?: string;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [busy, setBusy] = React.useState(false);
+  return (
+    <Modal open={open} onClose={onClose} title="Remove record?">
+      <div className="space-y-4">
+        <p className="text-sm">
+          Remove <strong>{name}</strong>? It will disappear from lists and can no longer be used.
+        </p>
+        <p className="text-xs text-slate-500">{note || 'Past invoices, payments and the audit log keep their history.'}</p>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? 'Removing…' : 'Remove'}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

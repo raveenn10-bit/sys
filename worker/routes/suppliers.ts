@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { updateColumns, removedTag } from '../services/crud';
 import { z } from 'zod';
 import type { AppEnv, HonoVariables } from '../types';
 import {
@@ -281,4 +282,39 @@ supplierRoutes.patch('/payments/:payId/cheque', requirePermission('suppliers', '
     .bind(body.data.cheque_status, payId)
     .run();
   return c.json({ success: true, cheque_status: body.data.cheque_status });
+});
+
+supplierRoutes.patch('/:id', requirePermission('suppliers', 'edit'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const parsed = z
+    .object({
+      name: z.string().min(2).optional(),
+      contact_person: z.string().nullable().optional(),
+      phone: z.string().min(7).optional(),
+      email: z.string().email().nullable().optional().or(z.literal('')),
+      address: z.string().nullable().optional(),
+      category: z.string().optional(),
+      credit_period_days: z.number().int().min(0).max(365).optional(),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Invalid supplier details' }, 400);
+  const d = { ...parsed.data, email: parsed.data.email === '' ? null : parsed.data.email };
+  await updateColumns(c.env.DB, 'suppliers', id, user.business_id, d);
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'UPDATE_SUPPLIER', entityType: 'SUPPLIER', entityId: id, details: d });
+  return c.json({ success: true });
+});
+
+supplierRoutes.delete('/:id', requirePermission('suppliers', 'delete'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const sup = await c.env.DB.prepare(`SELECT code, name FROM suppliers WHERE id = ? AND business_id = ? AND is_active = 1`)
+    .bind(id, user.business_id)
+    .first<{ code: string; name: string }>();
+  if (!sup) return c.json({ error: 'Supplier not found' }, 404);
+  await c.env.DB.prepare(`UPDATE suppliers SET is_active = 0, code = ?, updated_at = datetime('now') WHERE id = ? AND business_id = ?`)
+    .bind(`${sup.code}~del-${removedTag()}`, id, user.business_id)
+    .run();
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'DELETE_SUPPLIER', entityType: 'SUPPLIER', entityId: id, details: { name: sup.name } });
+  return c.json({ success: true });
 });

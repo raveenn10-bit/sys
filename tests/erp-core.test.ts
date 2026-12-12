@@ -453,3 +453,65 @@ describe('12. Paint & Hardware Catalogue (62 products, photos, no prices)', () =
     expect(cashier.status).toBe(403);
   });
 });
+
+describe('13. Full admin CRUD — edit & remove everything', () => {
+  it('edits and removes a product (hidden from lists, SKU freed)', async () => {
+    const e = await api('PATCH', '/api/products/prod_cat_dulux_pentalite', { name: 'Dulux Pentalite Interior', size_label: '1L / 4L' }, adminToken);
+    expect(e.status).toBe(200);
+    const row = await db.prepare(`SELECT name FROM products WHERE id = 'prod_cat_dulux_pentalite'`).first<{ name: string }>();
+    expect(row?.name).toBe('Dulux Pentalite Interior');
+    const r = await api('DELETE', '/api/products/prod_cat_dulux_pentalite', undefined, adminToken);
+    expect(r.status).toBe(200);
+    const list = await api('GET', '/api/products?branch_id=ALL', undefined, adminToken);
+    expect((list.data.products as Record<string, unknown>[]).some((p) => p.id === 'prod_cat_dulux_pentalite')).toBe(false);
+    const again = await api('DELETE', '/api/products/prod_cat_dulux_pentalite', undefined, adminToken);
+    expect(again.status).toBe(404);
+  });
+
+  it('edits and removes customers and suppliers', async () => {
+    const cust = await api('GET', '/api/customers', undefined, adminToken);
+    const c0 = (cust.data.customers as Record<string, unknown>[])[0];
+    expect((await api('PATCH', `/api/customers/${c0.id}`, { name: 'Renamed Customer', credit_limit_cents: 500000 }, adminToken)).status).toBe(200);
+    expect((await api('DELETE', `/api/customers/${c0.id}`, undefined, adminToken)).status).toBe(200);
+    const cust2 = await api('GET', '/api/customers', undefined, adminToken);
+    expect((cust2.data.customers as Record<string, unknown>[]).some((c) => c.id === c0.id)).toBe(false);
+
+    const sup = await api('GET', '/api/suppliers', undefined, adminToken);
+    const s0 = (sup.data.suppliers as Record<string, unknown>[])[0];
+    expect((await api('PATCH', `/api/suppliers/${s0.id}`, { contact_person: 'New Rep' }, adminToken)).status).toBe(200);
+    expect((await api('DELETE', `/api/suppliers/${s0.id}`, undefined, adminToken)).status).toBe(200);
+  });
+
+  it('manages team: edit password, remove employee, protect self & last admin', async () => {
+    expect((await api('PATCH', '/api/team/users/usr_mgr_wk', { new_password: 'NewPass@1', full_name: 'Kasun P' }, adminToken)).status).toBe(200);
+    const login = await api('POST', '/api/auth/login', { email: 'kasun.wk@sureshanpaints.lk', password: 'NewPass@1' });
+    expect(login.status).toBe(200);
+    expect((await api('DELETE', '/api/team/users/usr_mgr_wk', undefined, adminToken)).status).toBe(200);
+    const users = await api('GET', '/api/team/users', undefined, adminToken);
+    expect((users.data.users as Record<string, unknown>[]).some((u) => u.id === 'usr_mgr_wk')).toBe(false);
+    const relog = await api('POST', '/api/auth/login', { email: 'kasun.wk@sureshanpaints.lk', password: 'NewPass@1' });
+    expect(relog.status).not.toBe(200);
+    expect((await api('DELETE', '/api/team/users/usr_owner', undefined, adminToken)).status).toBe(400);
+    expect((await api('DELETE', '/api/team/users/usr_accountant', undefined, cashierWkToken)).status).toBe(403);
+  });
+
+  it('creates, edits and removes a custom role; super admin role is protected', async () => {
+    const cr = await api('POST', '/api/team/roles', { name: 'Store Keeper', permissions: { inventory: ['view'] } }, adminToken);
+    expect(cr.status).toBeLessThan(300);
+    const roles = await api('GET', '/api/team/roles', undefined, adminToken);
+    const sk = (roles.data.roles as Record<string, unknown>[]).find((r) => r.name === 'Store Keeper')!;
+    expect((await api('PATCH', `/api/team/roles/${sk.id}`, { permissions: { inventory: ['view', 'edit'] } }, adminToken)).status).toBe(200);
+    expect((await api('DELETE', `/api/team/roles/${sk.id}`, undefined, adminToken)).status).toBe(200);
+    expect((await api('PATCH', '/api/team/roles/role_super_admin', { name: 'x' }, adminToken)).status).toBe(400);
+    expect((await api('DELETE', '/api/team/roles/role_cashier', undefined, adminToken)).status).toBe(409);
+  });
+
+  it('removes a branch but always keeps at least one', async () => {
+    const res = await api('GET', '/api/branches', undefined, adminToken);
+    const list = res.data.branches as Record<string, unknown>[];
+    expect((await api('PATCH', `/api/branches/${list[0].id}`, { opening_hours: '8 AM – 7 PM' }, adminToken)).status).toBe(200);
+    expect((await api('DELETE', `/api/branches/${list[list.length - 1].id}`, undefined, adminToken)).status).toBe(200);
+    const after = await api('GET', '/api/branches', undefined, adminToken);
+    expect((after.data.branches as unknown[]).length).toBe(list.length - 1);
+  });
+});

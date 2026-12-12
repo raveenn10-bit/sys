@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, CreditCard, MessageCircle } from 'lucide-react';
+import { Plus, CreditCard, MessageCircle, Pencil, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatLkr } from '../lib/format';
-import { Badge, Button, Card, Modal, useToast } from '../components/ui';
+import { Badge, Button, Card, ConfirmRemoveModal, EditRecordModal, Modal, useToast } from '../components/ui';
+import type { EditField } from '../components/ui';
 import type { BranchSummary } from '../components/Layout';
 
 export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId: string; branches: BranchSummary[] }) {
@@ -17,6 +18,28 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
   const [payAmountLkr, setPayAmountLkr] = useState('');
   const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'CHEQUE'>('CASH');
   const { pushToast } = useToast();
+  const [editCust, setEditCust] = useState<Record<string, unknown> | null>(null);
+  const [removeCust, setRemoveCust] = useState<Record<string, unknown> | null>(null);
+  async function saveCust(payload: Record<string, unknown>) {
+    try {
+      await apiFetch(`/api/customers/${encodeURIComponent(String(editCust?.id))}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      pushToast({ type: 'success', title: 'Customer Updated' });
+      setEditCust(null);
+      load();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Update Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
+  async function confirmRemoveCust() {
+    try {
+      await apiFetch(`/api/customers/${encodeURIComponent(String(removeCust?.id))}`, { method: 'DELETE' });
+      pushToast({ type: 'success', title: 'Customer Removed' });
+      setRemoveCust(null);
+      load();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Remove Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
 
   const branchId = selectedBranchId === 'ALL' ? branches[0]?.id || 'br_waikkala' : selectedBranchId;
 
@@ -132,6 +155,12 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
                           <MessageCircle className="w-3.5 h-3.5" /> WA
                         </a>
                       )}
+                      <Button size="sm" variant="secondary" onClick={() => setEditCust(c)}>
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveCust(c)}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
                     </div>
                   </td>
                 </tr>
@@ -177,6 +206,34 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
           </div>
         </form>
       </Modal>
+      <EditRecordModal
+        open={Boolean(editCust)}
+        title={`Edit Customer: ${String(editCust?.name || '')}`}
+        fields={[
+          { key: 'name', label: 'Name', required: true },
+          { key: 'phone', label: 'Phone', required: true },
+          { key: 'whatsapp', label: 'WhatsApp' },
+          { key: 'email', label: 'Email', type: 'email' },
+          { key: 'customer_type', label: 'Customer Type', type: 'select', required: true, options: ['RETAIL', 'WHOLESALE', 'CONTRACTOR', 'SPECIAL'].map((v) => ({ value: v, label: v })) },
+          { key: 'category', label: 'Category', required: true },
+          { key: 'route', label: 'Route / Area' },
+          { key: 'discount_bps', label: 'Discount (basis points, 100 = 1%)', type: 'number' },
+          { key: 'credit_limit_cents', label: 'Credit Limit (Rs.)', type: 'money' },
+          { key: 'credit_period_days', label: 'Credit Period (days)', type: 'number' },
+          { key: 'address', label: 'Address', type: 'textarea' },
+          { key: 'notes', label: 'Notes', type: 'textarea' },
+        ] as EditField[]}
+        initial={editCust}
+        onClose={() => setEditCust(null)}
+        onSave={saveCust}
+      />
+      <ConfirmRemoveModal
+        open={Boolean(removeCust)}
+        name={String(removeCust?.name || '')}
+        onClose={() => setRemoveCust(null)}
+        onConfirm={confirmRemoveCust}
+      />
+
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, FileInput, Landmark } from 'lucide-react';
+import { Plus, FileInput, Landmark, Pencil, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDateLK, formatLkr } from '../lib/format';
-import { Badge, Button, Card, Modal, useToast } from '../components/ui';
+import { Badge, Button, Card, ConfirmRemoveModal, EditRecordModal, Modal, useToast } from '../components/ui';
+import type { EditField } from '../components/ui';
 import type { BranchSummary } from '../components/Layout';
 
 export function SuppliersPage({ selectedBranchId, branches }: { selectedBranchId: string; branches: BranchSummary[] }) {
@@ -20,6 +21,28 @@ export function SuppliersPage({ selectedBranchId, branches }: { selectedBranchId
   const [qty, setQty] = useState('10');
   const [costLkr, setCostLkr] = useState('8300');
   const { pushToast } = useToast();
+  const [editSup, setEditSup] = useState<Record<string, unknown> | null>(null);
+  const [removeSup, setRemoveSup] = useState<Record<string, unknown> | null>(null);
+  async function saveSup(payload: Record<string, unknown>) {
+    try {
+      await apiFetch(`/api/suppliers/${encodeURIComponent(String(editSup?.id))}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      pushToast({ type: 'success', title: 'Supplier Updated' });
+      setEditSup(null);
+      load();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Update Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
+  async function confirmRemoveSup() {
+    try {
+      await apiFetch(`/api/suppliers/${encodeURIComponent(String(removeSup?.id))}`, { method: 'DELETE' });
+      pushToast({ type: 'success', title: 'Supplier Removed' });
+      setRemoveSup(null);
+      load();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Remove Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
 
   const branchId = selectedBranchId === 'ALL' ? branches[0]?.id || 'br_waikkala' : selectedBranchId;
 
@@ -90,6 +113,14 @@ export function SuppliersPage({ selectedBranchId, branches }: { selectedBranchId
               <span className="text-slate-500">Payable Balance</span>
               <span className="font-mono font-bold text-red-600 dark:text-red-400">{formatLkr(Number(s.outstanding_balance_cents))}</span>
             </div>
+            <div className="flex justify-end gap-1.5 pt-1">
+                      <Button size="sm" variant="secondary" onClick={() => setEditSup(s)}>
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveSup(s)}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+            </div>
           </Card>
         ))}
       </div>
@@ -144,6 +175,29 @@ export function SuppliersPage({ selectedBranchId, branches }: { selectedBranchId
           </div>
         </form>
       </Modal>
+      <EditRecordModal
+        open={Boolean(editSup)}
+        title={`Edit Supplier: ${String(editSup?.name || '')}`}
+        fields={[
+          { key: 'name', label: 'Supplier Name', required: true },
+          { key: 'contact_person', label: 'Contact Person' },
+          { key: 'phone', label: 'Phone', required: true },
+          { key: 'email', label: 'Email', type: 'email' },
+          { key: 'category', label: 'Category', required: true },
+          { key: 'credit_period_days', label: 'Credit Period (days)', type: 'number' },
+          { key: 'address', label: 'Address', type: 'textarea' },
+        ] as EditField[]}
+        initial={editSup}
+        onClose={() => setEditSup(null)}
+        onSave={saveSup}
+      />
+      <ConfirmRemoveModal
+        open={Boolean(removeSup)}
+        name={String(removeSup?.name || '')}
+        onClose={() => setRemoveSup(null)}
+        onConfirm={confirmRemoveSup}
+      />
+
     </div>
   );
 }

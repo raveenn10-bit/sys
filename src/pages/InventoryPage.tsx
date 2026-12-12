@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Download, Boxes, SlidersHorizontal, Layers, Tag, Search, AlertCircle } from 'lucide-react';
+import { Plus, Download, Boxes, SlidersHorizontal, Layers, Tag, Search, AlertCircle, Pencil, Trash2 } from 'lucide-react';
 import { apiFetch, getAuthToken } from '../lib/api';
 import { formatDateLK, formatLkr, formatQtyMilli } from '../lib/format';
-import { Badge, Button, Card, Modal, useToast } from '../components/ui';
+import { Badge, Button, Card, ConfirmRemoveModal, EditRecordModal, Modal, useToast } from '../components/ui';
+import type { EditField } from '../components/ui';
 import type { BranchSummary, UserProfile } from '../components/Layout';
 
 export function InventoryPage({
@@ -38,6 +39,28 @@ export function InventoryPage({
   const [search, setSearch] = useState('');
   const [onlyNoPrice, setOnlyNoPrice] = useState(false);
   const { pushToast } = useToast();
+  const [editProd, setEditProd] = useState<Record<string, unknown> | null>(null);
+  const [removeProd, setRemoveProd] = useState<Record<string, unknown> | null>(null);
+  async function saveProd(payload: Record<string, unknown>) {
+    try {
+      await apiFetch(`/api/products/${encodeURIComponent(String(editProd?.id))}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      pushToast({ type: 'success', title: 'Product Updated' });
+      setEditProd(null);
+      loadAll();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Update Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
+  async function confirmRemoveProd() {
+    try {
+      await apiFetch(`/api/products/${encodeURIComponent(String(removeProd?.id))}`, { method: 'DELETE' });
+      pushToast({ type: 'success', title: 'Product Removed' });
+      setRemoveProd(null);
+      loadAll();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Remove Failed', description: err instanceof Error ? err.message : 'Error' });
+    }
+  }
 
   // New Product Form State
   const [sku, setSku] = useState('');
@@ -349,6 +372,12 @@ export function InventoryPage({
                           <Button size="sm" variant="secondary" onClick={() => setAdjustProd(p)}>
                             <SlidersHorizontal className="w-3.5 h-3.5" /> Adjust
                           </Button>
+                          <Button size="sm" variant="secondary" onClick={() => setEditProd(p)}>
+                            <Pencil className="w-3.5 h-3.5" /> Edit
+                          </Button>
+                          <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveProd(p)}>
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
                           {Number(p.is_case_pack_managed) === 1 && (
                             <Button size="sm" variant="gold" onClick={() => setUnpackProd(p)}>
                               <Boxes className="w-3.5 h-3.5" /> Unpack
@@ -633,6 +662,31 @@ export function InventoryPage({
           </div>
         )}
       </Modal>
+      <EditRecordModal
+        open={Boolean(editProd)}
+        title={`Edit Product: ${String(editProd?.name || '')}`}
+        fields={[
+          { key: 'name', label: 'Product Name', required: true },
+          { key: 'sku', label: 'SKU', required: true },
+          { key: 'barcode', label: 'Barcode' },
+          { key: 'size_label', label: 'Size / Pack' },
+          { key: 'brand_id', label: 'Brand', type: 'select', options: meta.brands.map((b) => ({ value: String(b.id), label: String(b.name) })) },
+          { key: 'category_id', label: 'Category', type: 'select', options: meta.categories.map((c) => ({ value: String(c.id), label: String(c.name) })) },
+          { key: 'image_url', label: 'Photo URL' },
+          { key: 'colour_hex', label: 'Colour (hex, e.g. #1E3A8A)' },
+          { key: 'description', label: 'Description', type: 'textarea' },
+        ] as EditField[]}
+        initial={editProd}
+        onClose={() => setEditProd(null)}
+        onSave={saveProd}
+      />
+      <ConfirmRemoveModal
+        open={Boolean(removeProd)}
+        name={String(removeProd?.name || '')}
+        onClose={() => setRemoveProd(null)}
+        onConfirm={confirmRemoveProd}
+      />
+
     </div>
   );
 }

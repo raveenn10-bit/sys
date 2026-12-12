@@ -10,6 +10,8 @@ import {
 } from '../middleware/auth';
 import { addStockBatch, deductStockWithFifo } from '../services/inventory';
 import { generateId } from '../services/money';
+import { updateColumns, removedTag } from '../services/crud';
+
 
 export const productRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 productRoutes.use('*', requireAuth);
@@ -495,4 +497,52 @@ productRoutes.get('/export/csv', requirePermission('inventory', 'export'), async
       'Content-Disposition': 'attachment; filename="sureshan-products.csv"',
     },
   });
+});
+
+// Edit product details (prices are edited via PUT /:id/prices)
+productRoutes.patch('/:id', requirePermission('inventory', 'edit'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const parsed = z
+    .object({
+      sku: z.string().min(2).optional(),
+      barcode: z.string().nullable().optional(),
+      name: z.string().min(2).optional(),
+      brand_id: z.string().nullable().optional(),
+      category_id: z.string().nullable().optional(),
+      size_label: z.string().nullable().optional(),
+      description: z.string().nullable().optional(),
+      image_url: z.string().nullable().optional(),
+      colour_hex: z.string().nullable().optional(),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Invalid product details' }, 400);
+  const d = { ...parsed.data, barcode: parsed.data.barcode === '' ? null : parsed.data.barcode };
+  try {
+    await updateColumns(c.env.DB, 'products', id, user.business_id, d);
+  } catch (err) {
+    const msg = String(err);
+    if (msg.includes('UNIQUE')) return c.json({ error: 'SKU or barcode already used by another product' }, 409);
+    throw err;
+  }
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'UPDATE_PRODUCT', entityType: 'PRODUCT', entityId: id, details: d });
+  return c.json({ success: true });
+});
+
+// Remove product: hidden everywhere, history (sales, stock ledger) is kept for accounting
+productRoutes.delete('/:id', requirePermission('inventory', 'delete'), async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  const p = await c.env.DB.prepare(`SELECT sku FROM products WHERE id = ? AND business_id = ? AND is_active = 1`)
+    .bind(id, user.business_id)
+    .first<{ sku: string }>();
+  if (!p) return c.json({ error: 'Product not found' }, 404);
+  const tag = removedTag();
+  await c.env.DB.prepare(
+    `UPDATE products SET is_active = 0, sku = ?, barcode = NULL, updated_at = datetime('now') WHERE id = ? AND business_id = ?`
+  )
+    .bind(`${p.sku}~del-${tag}`, id, user.business_id)
+    .run();
+  await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'DELETE_PRODUCT', entityType: 'PRODUCT', entityId: id, details: { sku: p.sku } });
+  return c.json({ success: true });
 });
