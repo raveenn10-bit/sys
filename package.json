@@ -13,7 +13,8 @@
     "test:watch": "vitest",
     "db:migrate:local": "wrangler d1 migrations apply sureshan-paint-erp-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply sureshan-paint-erp-db --remote",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npx wrangler d1 migrations apply sureshan-paint-erp-db --remote && npm run seed:sql && node scripts/seed-remote.mjs && npx wrangler deploy",
+    "seed:sql": "tsx scripts/gen-seed-sql.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",
