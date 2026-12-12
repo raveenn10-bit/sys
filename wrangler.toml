@@ -11,7 +11,7 @@ not_found_handling = "single-page-application"
 [[d1_databases]]
 binding = "DB"
 database_name = "sureshan-paint-erp-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "551d2769-666e-45c8-a083-edf6c5b3b6a5"
 migrations_dir = "migrations"
 
 # Optional R2 bucket for product photo uploads & cloud backups (free tier: 10 GB/month)
