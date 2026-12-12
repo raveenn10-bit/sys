@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { I18N, type Lang } from '../lib/format';
 import { clsx } from 'clsx';
+import { motion, AnimatePresence } from 'framer-motion';
 
 export type NavPage =
   | 'dashboard'
@@ -180,14 +181,26 @@ export function Layout({
                 key={item.id}
                 onClick={() => onNavigate(item.id)}
                 className={clsx(
-                  'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all',
-                  active
-                    ? 'bg-gradient-to-r from-gold-500/20 to-gold-500/5 text-gold-300 border border-gold-500/30 shadow-sm'
-                    : 'text-slate-300 hover:bg-navy-800/80 hover:text-white border border-transparent'
+                  'nav-item group relative w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors duration-200',
+                  active ? 'text-gold-300' : 'text-slate-300 hover:bg-navy-800/80 hover:text-white'
                 )}
               >
-                <Icon className={clsx('w-4 h-4 shrink-0', active ? 'text-gold-400' : 'text-slate-400')} />
-                {!collapsed && <span className="truncate">{t[item.id]}</span>}
+                {active && (
+                  <motion.span
+                    layoutId="nav-active-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-0 rounded-xl bg-gradient-to-r from-gold-500/25 to-gold-500/5 border border-gold-500/50 shadow-[0_0_18px_-6px_rgba(214,174,101,0.6)]"
+                  >
+                    <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-gold-400" />
+                  </motion.span>
+                )}
+                <Icon
+                  className={clsx(
+                    'relative w-4 h-4 shrink-0 transition-transform duration-200 group-hover:scale-110',
+                    active ? 'text-gold-400' : 'text-slate-400 group-hover:text-gold-300'
+                  )}
+                />
+                {!collapsed && <span className="relative truncate transition-transform duration-200 group-hover:translate-x-0.5">{t[item.id]}</span>}
               </button>
             );
           })}
@@ -294,14 +307,32 @@ export function Layout({
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activePage}
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0, transitionEnd: { transform: 'none' } }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="page-enter"
+            >
+              {children}
+            </motion.div>
+          </AnimatePresence>
+        </main>
       </div>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-navy-950/70" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative z-10 w-72 bg-navy-900 text-white h-full flex flex-col p-4">
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="fixed inset-0 bg-navy-950/70 backdrop-blur-sm" onClick={() => setMobileMenuOpen(false)} />
+          <motion.div
+            initial={{ x: -300 }}
+            animate={{ x: 0 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 36 }}
+            className="relative z-10 w-72 bg-navy-900 text-white h-full flex flex-col p-4 border-r border-gold-500/20"
+          >
             <div className="flex items-center justify-between mb-6">
               <span className="font-display font-bold text-gold-400">{branding.name}</span>
               <button onClick={() => setMobileMenuOpen(false)}>
@@ -332,7 +363,7 @@ export function Layout({
             <button onClick={onLogout} className="mt-4 flex items-center gap-2 px-3 py-2 rounded-xl bg-red-500/10 text-red-300 text-sm">
               <LogOut className="w-4 h-4" /> {t.logout}
             </button>
-          </div>
+          </motion.div>
         </div>
       )}
 
@@ -360,7 +391,7 @@ export function Layout({
       {cmdOpen && (
         <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 p-4">
           <div className="fixed inset-0 bg-navy-950/60 backdrop-blur-sm" onClick={() => setCmdOpen(false)} />
-          <div className="relative z-10 w-full max-w-lg rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl overflow-hidden">
+          <motion.div initial={{ opacity: 0, y: -12, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 420, damping: 32 }} className="relative z-10 w-full max-w-lg rounded-2xl bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-600 shadow-2xl overflow-hidden">
             <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-200 dark:border-navy-800">
               <Search className="w-4 h-4 text-gold-500" />
               <input
@@ -390,7 +421,7 @@ export function Layout({
                 );
               })}
             </div>
-          </div>
+          </motion.div>
         </div>
       )}
     </div>

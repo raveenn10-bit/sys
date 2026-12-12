@@ -71,3 +71,177 @@
     border: none !important;
   }
 }
+
+/* ================================================================
+   Harsh Apex polish layer — clear edges + smooth motion
+   ================================================================ */
+
+/* Clear, crisp edges (light mode) */
+:where(html:not(.dark)) [class*='border-slate-200'] {
+  border-color: rgb(203 213 225);
+}
+/* Clear, crisp edges (dark mode) */
+:where(.dark) [class*='dark:border-navy-7'][class],
+:where(.dark) [class*='dark:border-navy-800'][class] {
+  border-color: #2a4a75;
+}
+
+/* Cards: soft gold edge glow on hover */
+.ui-card {
+  transition: border-color 0.25s ease, box-shadow 0.3s ease, transform 0.3s ease;
+}
+.ui-card:hover {
+  border-color: rgba(214, 174, 101, 0.55);
+  box-shadow: 0 12px 32px -14px rgba(11, 22, 40, 0.22), 0 0 0 1px rgba(214, 174, 101, 0.12);
+}
+.dark .ui-card:hover {
+  box-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(214, 174, 101, 0.18);
+}
+
+/* Staggered entrance for page sections */
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+.page-enter > * > *:not(.fixed) {
+  animation: rise-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.page-enter > * > *:nth-child(1) { animation-delay: 0.02s; }
+.page-enter > * > *:nth-child(2) { animation-delay: 0.07s; }
+.page-enter > * > *:nth-child(3) { animation-delay: 0.12s; }
+.page-enter > * > *:nth-child(4) { animation-delay: 0.17s; }
+.page-enter > * > *:nth-child(5) { animation-delay: 0.22s; }
+.page-enter > * > *:nth-child(n + 6) { animation-delay: 0.27s; }
+
+/* Grid children (KPI cards, product cards) pop in one by one */
+.page-enter .grid > *:not(.fixed) {
+  animation: rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.page-enter .grid > *:nth-child(1) { animation-delay: 0.05s; }
+.page-enter .grid > *:nth-child(2) { animation-delay: 0.09s; }
+.page-enter .grid > *:nth-child(3) { animation-delay: 0.13s; }
+.page-enter .grid > *:nth-child(4) { animation-delay: 0.17s; }
+.page-enter .grid > *:nth-child(5) { animation-delay: 0.21s; }
+.page-enter .grid > *:nth-child(6) { animation-delay: 0.25s; }
+.page-enter .grid > *:nth-child(7) { animation-delay: 0.29s; }
+.page-enter .grid > *:nth-child(n + 8) { animation-delay: 0.33s; }
+
+/* Table rows fade in + hover highlight */
+@keyframes row-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: none; }
+}
+tbody tr {
+  animation: row-in 0.35s ease-out backwards;
+  transition: background-color 0.18s ease;
+}
+tbody tr:nth-child(2) { animation-delay: 0.03s; }
+tbody tr:nth-child(3) { animation-delay: 0.06s; }
+tbody tr:nth-child(4) { animation-delay: 0.09s; }
+tbody tr:nth-child(5) { animation-delay: 0.12s; }
+tbody tr:nth-child(n + 6) { animation-delay: 0.15s; }
+tbody tr:hover { background-color: rgba(214, 174, 101, 0.07); }
+
+/* Button shine sweep */
+.btn-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.28) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.6s ease;
+  pointer-events: none;
+}
+.btn-shine:hover::after { transform: translateX(120%); }
+
+/* Inputs: smooth gold focus ring */
+input, select, textarea {
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  border-color: rgba(214, 174, 101, 0.8) !important;
+  box-shadow: 0 0 0 3px rgba(214, 174, 101, 0.18);
+  outline: none;
+}
+
+/* Skeleton shimmer */
+@keyframes shimmer {
+  100% { transform: translateX(100%); }
+}
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: shimmer 1.3s infinite;
+}
+.dark .skeleton-shimmer::after {
+  background: linear-gradient(90deg, transparent, rgba(214, 174, 101, 0.1), transparent);
+}
+
+/* Toast auto-dismiss progress bar */
+@keyframes toast-progress {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.toast-item::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: currentColor;
+  opacity: 0.45;
+  transform-origin: left;
+  animation: toast-progress 4.2s linear forwards;
+}
+
+/* Smooth theme switching */
+body, header, aside, main {
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+}
+
+/* Smooth scrolling */
+html { scroll-behavior: smooth; }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter > * > *, .page-enter .grid > *, tbody tr { animation: none !important; }
+  .btn-shine::after, .skeleton-shimmer::after { display: none; }
+}
+@media print {
+  .page-enter > * > *, .page-enter .grid > *, tbody tr { animation: none !important; }
+}
+
+/* Login page ambience */
+@keyframes kenburns {
+  from { transform: scale(1); }
+  to { transform: scale(1.08) translate(-1%, -1%); }
+}
+.login-kenburns { animation: kenburns 18s ease-in-out infinite alternate; }
+@keyframes orb-float {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(30px, -40px) scale(1.12); }
+}
+.login-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(70px);
+  pointer-events: none;
+  animation: orb-float 12s ease-in-out infinite;
+}
+.login-orb-a { width: 320px; height: 320px; top: -80px; right: -80px; background: rgba(214, 174, 101, 0.16); }
+.login-orb-b { width: 280px; height: 280px; bottom: -90px; left: -60px; background: rgba(37, 99, 235, 0.14); animation-delay: -6s; }
+.login-stagger > * { animation: rise-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.login-stagger > *:nth-child(2) { animation-delay: 0.08s; }
+.login-stagger > *:nth-child(3) { animation-delay: 0.16s; }
+.login-stagger > *:nth-child(4) { animation-delay: 0.24s; }
+.login-stagger > *:nth-child(n + 5) { animation-delay: 0.32s; }
+@media (prefers-reduced-motion: reduce) {
+  .login-kenburns, .login-orb, .login-stagger > * { animation: none !important; }
+}

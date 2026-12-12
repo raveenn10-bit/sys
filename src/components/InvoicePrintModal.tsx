@@ -90,8 +90,8 @@ export function InvoicePrintModal({
             <thead>
               <tr className="border-b border-slate-400 text-left">
                 <th className="py-1">Item</th>
-                <th className="py-1 text-right">Qty</th>
-                <th className="py-1 text-right">Total</th>
+                <th className="py-1 px-2 text-right">Qty</th>
+                <th className="py-1 pl-2 text-right">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -103,10 +103,10 @@ export function InvoicePrintModal({
                       {String(it.unit_label_snapshot)} @ {formatLkr(Number(it.unit_price_cents))}
                     </div>
                   </td>
-                  <td className="py-1.5 text-right whitespace-nowrap">
+                  <td className="py-1.5 px-2 text-right whitespace-nowrap">
                     {formatQtyMilli(Number(it.qty_milli))}
                   </td>
-                  <td className="py-1.5 text-right whitespace-nowrap font-semibold">
+                  <td className="py-1.5 pl-2 text-right whitespace-nowrap font-semibold">
                     {formatLkr(Number(it.line_total_cents))}
                   </td>
                 </tr>

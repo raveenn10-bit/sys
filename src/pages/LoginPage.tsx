@@ -46,7 +46,7 @@ export function LoginPage({
         <img
           src="/assets/login-hero.webp"
           alt="Modern Paint Showroom"
-          className="absolute inset-0 w-full h-full object-cover opacity-70"
+          className="login-kenburns absolute inset-0 w-full h-full object-cover opacity-70"
         />
         <div className="absolute inset-0 bg-gradient-to-tr from-navy-950 via-navy-950/75 to-navy-900/30" />
         <div className="relative z-10 p-12 flex flex-col justify-between w-full">
@@ -64,7 +64,7 @@ export function LoginPage({
             </div>
           </div>
 
-          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl">
+          <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }} className="max-w-xl login-stagger">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gold-500/15 border border-gold-500/30 text-gold-300 text-xs font-semibold mb-4">
               <Sparkles className="w-3.5 h-3.5" /> Next-Generation Paint & Hardware ERP
             </div>
@@ -75,15 +75,15 @@ export function LoginPage({
               Engineered for high-speed showroom billing, exact millilitre/kilogram/metre dispensing, Case/Pack/Single conversions, inter-branch stock transfers, and real-time executive P&L.
             </p>
             <div className="grid grid-cols-3 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-navy-900/70 border border-white/10 backdrop-blur">
+              <div className="p-3 rounded-xl bg-navy-900/70 border border-white/15 backdrop-blur transition-all duration-300 hover:-translate-y-1 hover:border-gold-500/50">
                 <div className="text-gold-400 font-bold">Branch 01</div>
                 <div className="text-slate-200 font-medium mt-0.5">Waikkala Showroom</div>
               </div>
-              <div className="p-3 rounded-xl bg-navy-900/70 border border-white/10 backdrop-blur">
+              <div className="p-3 rounded-xl bg-navy-900/70 border border-white/15 backdrop-blur transition-all duration-300 hover:-translate-y-1 hover:border-gold-500/50">
                 <div className="text-gold-400 font-bold">Branch 02</div>
                 <div className="text-slate-200 font-medium mt-0.5">Maradagahamula</div>
               </div>
-              <div className="p-3 rounded-xl bg-navy-900/70 border border-white/10 backdrop-blur">
+              <div className="p-3 rounded-xl bg-navy-900/70 border border-white/15 backdrop-blur transition-all duration-300 hover:-translate-y-1 hover:border-gold-500/50">
                 <div className="text-gold-400 font-bold">Unlimited Scale</div>
                 <div className="text-slate-200 font-medium mt-0.5">Dynamic Branches</div>
               </div>
@@ -100,8 +100,15 @@ export function LoginPage({
       </div>
 
       {/* Right Authentication Panel */}
-      <div className="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 bg-navy-950">
-        <div className="w-full max-w-md space-y-6">
+      <div className="lg:col-span-5 relative overflow-hidden flex items-center justify-center p-6 sm:p-10 bg-navy-950">
+        <div className="login-orb login-orb-a" aria-hidden="true" />
+        <div className="login-orb login-orb-b" aria-hidden="true" />
+        <motion.div
+          initial={{ opacity: 0, x: 24 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1], delay: 0.1 }}
+          className="relative z-10 w-full max-w-md space-y-6 login-stagger"
+        >
           <div className="lg:hidden flex items-center gap-3 mb-4">
             <div className="h-10 w-10 rounded-xl bg-gold-500 text-navy-950 font-bold flex items-center justify-center">SP</div>
             <div>
@@ -204,7 +211,7 @@ export function LoginPage({
                   setEmail('nishanhansana@gmail.com');
                   setPassword('Admin@2026');
                 }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-700 text-left"
+                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
               >
                 <div className="font-semibold text-gold-400">Super Admin</div>
                 <div className="text-[10px] text-slate-400">All Branches • Full P&L</div>
@@ -216,7 +223,7 @@ export function LoginPage({
                   setEmail('dilshan.wk@sureshanpaints.lk');
                   setPin('2222');
                 }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-700 text-left"
+                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
               >
                 <div className="font-semibold text-blue-400">Waikkala Cashier</div>
                 <div className="text-[10px] text-slate-400">PIN: 2222 • Branch-Scoped</div>
@@ -228,7 +235,7 @@ export function LoginPage({
                   setEmail('sanduni.mg@sureshanpaints.lk');
                   setPin('3333');
                 }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-700 text-left"
+                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
               >
                 <div className="font-semibold text-emerald-400">Maradagahamula</div>
                 <div className="text-[10px] text-slate-400">PIN: 3333 • Cashier</div>
@@ -240,14 +247,14 @@ export function LoginPage({
                   setEmail('accounts@sureshanpaints.lk');
                   setPassword('Account@2026');
                 }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-700 text-left"
+                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
               >
                 <div className="font-semibold text-purple-400">Accountant</div>
                 <div className="text-[10px] text-slate-400">Combined Finance & P&L</div>
               </button>
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
     </div>
   );

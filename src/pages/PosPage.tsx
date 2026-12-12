@@ -376,7 +376,7 @@ export function PosPage({
                 key={p.id}
                 disabled={outOfStock}
                 onClick={() => addProductToCart(p)}
-                className="group text-left rounded-2xl border border-slate-200 dark:border-navy-700 bg-white dark:bg-navy-900 p-3 hover:border-gold-500 hover:shadow-md transition-all disabled:opacity-45 flex flex-col justify-between"
+                className="pos-card group text-left rounded-2xl border border-slate-200 dark:border-navy-700 bg-white dark:bg-navy-900 p-3 hover:border-gold-500 hover:shadow-gold hover:-translate-y-1 active:scale-[0.97] transition-all duration-300 disabled:opacity-45 disabled:hover:translate-y-0 flex flex-col justify-between"
               >
                 <div>
                   <div className="relative h-24 rounded-xl overflow-hidden bg-slate-100 dark:bg-navy-950 mb-2.5">
@@ -384,7 +384,7 @@ export function PosPage({
                       src={p.image_url || '/assets/cat-paints.webp'}
                       alt={p.name}
                       loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                      className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500 ease-out"
                     />
                     {p.colour_hex && (
                       <span

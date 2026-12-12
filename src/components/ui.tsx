@@ -13,7 +13,7 @@ export function Card({
   return (
     <div
       className={clsx(
-        'rounded-2xl border border-slate-200/80 dark:border-navy-700/70 bg-white dark:bg-navy-900/90 shadow-sm',
+        'ui-card rounded-2xl border border-slate-300/90 dark:border-navy-600/80 bg-white dark:bg-navy-900/90 shadow-sm',
         className
       )}
     >
@@ -49,7 +49,7 @@ export function Button({
     <button
       {...props}
       className={clsx(
-        'inline-flex items-center justify-center gap-2 font-medium transition-all active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none',
+        'btn-shine relative overflow-hidden inline-flex items-center justify-center gap-2 font-medium transition-all duration-200 hover:-translate-y-px active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/60 focus-visible:ring-offset-1 disabled:opacity-50 disabled:pointer-events-none',
         variants[variant],
         sizes[size],
         className
@@ -130,23 +130,23 @@ export function Modal({
             className="fixed inset-0 bg-navy-950/70 backdrop-blur-sm"
           />
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            initial={{ opacity: 0, scale: 0.94, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.16 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             className={clsx(
-              'relative z-10 w-full rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]',
+              'relative z-10 w-full rounded-2xl bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-600 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]',
               maxWidth
             )}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-navy-700/80">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-navy-700/80 bg-gradient-to-r from-gold-500/10 via-transparent to-transparent">
               <div>
                 <h3 className="text-lg font-bold text-navy-900 dark:text-white">{title}</h3>
                 {subtitle && <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>}
               </div>
               <button
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-navy-800"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-navy-800 transition-transform duration-200 hover:rotate-90"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -160,7 +160,7 @@ export function Modal({
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={clsx('animate-pulse rounded-xl bg-slate-200/80 dark:bg-navy-800/80', className)} />;
+  return <div className={clsx('skeleton-shimmer rounded-xl bg-slate-200/80 dark:bg-navy-800/80', className)} />;
 }
 
 // Toast Notification System
@@ -215,10 +215,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             return (
               <motion.div
                 key={t.id}
-                initial={{ opacity: 0, x: 40 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 40 }}
-                className={clsx('pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl border shadow-xl backdrop-blur-md', color)}
+                layout
+                initial={{ opacity: 0, x: 60, scale: 0.95 }}
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={{ opacity: 0, x: 60, scale: 0.95 }}
+                transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+                className={clsx('toast-item relative overflow-hidden pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl border shadow-xl backdrop-blur-md', color)}
               >
                 <Icon className="w-5 h-5 shrink-0 mt-0.5" />
                 <div className="flex-1 text-sm">
