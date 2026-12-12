@@ -1,0 +1,398 @@
+import React, { useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  ShoppingCart,
+  Package,
+  ArrowLeftRight,
+  Users,
+  Truck,
+  Landmark,
+  Award,
+  Building2,
+  ShieldCheck,
+  Settings,
+  Menu,
+  X,
+  Sun,
+  Moon,
+  Search,
+  LogOut,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Globe,
+} from 'lucide-react';
+import { I18N, type Lang } from '../lib/format';
+import { clsx } from 'clsx';
+
+export type NavPage =
+  | 'dashboard'
+  | 'pos'
+  | 'inventory'
+  | 'transfers'
+  | 'customers'
+  | 'suppliers'
+  | 'accounting'
+  | 'loyalty'
+  | 'branches'
+  | 'team'
+  | 'settings';
+
+export interface BranchSummary {
+  id: string;
+  code: string;
+  name: string;
+  branch_type: string;
+  is_active: number;
+}
+
+export interface UserProfile {
+  id: string;
+  full_name: string;
+  email: string;
+  role_slug: string;
+  role_name: string;
+  can_access_all_branches: boolean;
+  can_view_cost_and_profit: boolean;
+  permissions: Record<string, string[]>;
+  assigned_branch_ids: string[];
+  default_branch_id: string | null;
+}
+
+const NAV_ITEMS: Array<{ id: NavPage; icon: React.ComponentType<{ className?: string }>; permModule?: string }> = [
+  { id: 'dashboard', icon: LayoutDashboard },
+  { id: 'pos', icon: ShoppingCart, permModule: 'pos' },
+  { id: 'inventory', icon: Package, permModule: 'inventory' },
+  { id: 'transfers', icon: ArrowLeftRight, permModule: 'transfers' },
+  { id: 'customers', icon: Users, permModule: 'customers' },
+  { id: 'suppliers', icon: Truck, permModule: 'suppliers' },
+  { id: 'accounting', icon: Landmark, permModule: 'accounting' },
+  { id: 'loyalty', icon: Award, permModule: 'loyalty' },
+  { id: 'branches', icon: Building2, permModule: 'branches' },
+  { id: 'team', icon: ShieldCheck, permModule: 'team' },
+  { id: 'settings', icon: Settings, permModule: 'settings' },
+];
+
+export function Layout({
+  activePage,
+  onNavigate,
+  user,
+  branches,
+  selectedBranchId,
+  onSelectBranch,
+  branding,
+  darkMode,
+  onToggleDark,
+  lang,
+  onToggleLang,
+  isOnline,
+  pendingSyncCount,
+  onSyncNow,
+  onLogout,
+  children,
+}: {
+  activePage: NavPage;
+  onNavigate: (p: NavPage) => void;
+  user: UserProfile;
+  branches: BranchSummary[];
+  selectedBranchId: string;
+  onSelectBranch: (id: string) => void;
+  branding: { name: string; logo_url?: string | null; tagline?: string };
+  darkMode: boolean;
+  onToggleDark: () => void;
+  lang: Lang;
+  onToggleLang: () => void;
+  isOnline: boolean;
+  pendingSyncCount: number;
+  onSyncNow: () => void;
+  onLogout: () => void;
+  children: React.ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
+  const t = I18N[lang];
+
+  const allowedNav = NAV_ITEMS.filter((item) => {
+    if (user.role_slug === 'super_admin' || !item.permModule) return true;
+    return Boolean(user.permissions[item.permModule]?.includes('view'));
+  });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+      if (e.key === 'Escape') setCmdOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const filteredCmd = allowedNav.filter((item) =>
+    (t[item.id] || item.id).toLowerCase().includes(cmdQuery.toLowerCase())
+  );
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 dark:bg-navy-950 text-slate-900 dark:text-slate-100">
+      {/* Desktop Sidebar */}
+      <aside
+        className={clsx(
+          'hidden lg:flex flex-col bg-navy-900 text-slate-200 border-r border-navy-800 transition-all duration-200 shrink-0 sticky top-0 h-screen',
+          collapsed ? 'w-[76px]' : 'w-[258px]'
+        )}
+      >
+        <div className="h-16 px-4 flex items-center justify-between border-b border-navy-800/90">
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            {branding.logo_url ? (
+              <img src={branding.logo_url} alt={branding.name} className="h-9 w-9 rounded-lg object-contain bg-white p-0.5 shrink-0" />
+            ) : (
+              <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-gold-400 to-gold-600 text-navy-950 font-display font-bold flex items-center justify-center shrink-0 shadow-gold">
+                {branding.name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            {!collapsed && (
+              <div className="truncate">
+                <div className="font-display font-bold text-sm text-white truncate">{branding.name}</div>
+                <div className="text-[10px] text-gold-400 tracking-wider uppercase font-semibold">Cloud POS & ERP</div>
+              </div>
+            )}
+          </div>
+          <button
+            onClick={() => setCollapsed(!collapsed)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-navy-800"
+            title="Toggle Sidebar"
+          >
+            {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+          {allowedNav.map((item) => {
+            const Icon = item.icon;
+            const active = activePage === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => onNavigate(item.id)}
+                className={clsx(
+                  'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all',
+                  active
+                    ? 'bg-gradient-to-r from-gold-500/20 to-gold-500/5 text-gold-300 border border-gold-500/30 shadow-sm'
+                    : 'text-slate-300 hover:bg-navy-800/80 hover:text-white border border-transparent'
+                )}
+              >
+                <Icon className={clsx('w-4 h-4 shrink-0', active ? 'text-gold-400' : 'text-slate-400')} />
+                {!collapsed && <span className="truncate">{t[item.id]}</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-navy-800">
+          <div className={clsx('flex items-center gap-2.5 p-2 rounded-xl bg-navy-800/60', collapsed && 'justify-center')}>
+            <div className="h-8 w-8 rounded-full bg-gold-500/20 text-gold-300 font-bold text-xs flex items-center justify-center shrink-0">
+              {user.full_name.slice(0, 2).toUpperCase()}
+            </div>
+            {!collapsed && (
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-semibold text-white truncate">{user.full_name}</div>
+                <div className="text-[10px] text-gold-400 truncate">{user.role_name}</div>
+              </div>
+            )}
+            {!collapsed && (
+              <button onClick={onLogout} className="p-1.5 text-slate-400 hover:text-red-400 rounded-lg" title={t.logout}>
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 pb-16 lg:pb-0">
+        {/* Top Bar */}
+        <header className="h-16 sticky top-0 z-30 bg-white/90 dark:bg-navy-900/90 backdrop-blur-md border-b border-slate-200 dark:border-navy-800 px-4 lg:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-navy-800"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            {/* Global Branch Switcher */}
+            <div className="flex items-center gap-2 bg-slate-100 dark:bg-navy-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-navy-700">
+              <Building2 className="w-4 h-4 text-gold-600 dark:text-gold-400 shrink-0" />
+              <select
+                value={selectedBranchId}
+                onChange={(e) => onSelectBranch(e.target.value)}
+                className="bg-transparent text-xs sm:text-sm font-semibold text-navy-900 dark:text-white focus:outline-none max-w-[180px] sm:max-w-[260px]"
+              >
+                {user.can_access_all_branches && <option value="ALL" className="text-slate-900">{t.allBranches}</option>}
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id} className="text-slate-900">
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Command Palette Trigger */}
+            <button
+              onClick={() => setCmdOpen(true)}
+              className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-navy-700 text-xs text-slate-500 dark:text-slate-400 hover:border-gold-500/60 bg-slate-50 dark:bg-navy-950/60"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>{t.searchPlaceholder}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Network & Pending Sync Pill */}
+            <button
+              onClick={onSyncNow}
+              className={clsx(
+                'flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition',
+                isOnline
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/50'
+                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700'
+              )}
+              title="Cloud sync status"
+            >
+              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{isOnline ? t.online : t.offline}</span>
+              {pendingSyncCount > 0 && (
+                <span className="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded-md bg-amber-500 text-navy-950 text-[10px]">
+                  <RefreshCw className="w-2.5 h-2.5 animate-spin" /> {pendingSyncCount}
+                </span>
+              )}
+            </button>
+
+            {/* EN / SI Language Toggle */}
+            <button
+              onClick={onToggleLang}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-navy-700 hover:border-gold-500"
+              title="Switch English / Sinhala"
+            >
+              <Globe className="w-3.5 h-3.5 text-gold-600 dark:text-gold-400" />
+              {lang === 'en' ? 'EN' : 'සිං'}
+            </button>
+
+            {/* Dark / Light Mode Toggle */}
+            <button
+              onClick={onToggleDark}
+              className="p-2 rounded-xl border border-slate-200 dark:border-navy-700 hover:border-gold-500 text-slate-600 dark:text-gold-400"
+              title="Toggle Dark / Light Theme"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">{children}</main>
+      </div>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-navy-950/70" onClick={() => setMobileMenuOpen(false)} />
+          <div className="relative z-10 w-72 bg-navy-900 text-white h-full flex flex-col p-4">
+            <div className="flex items-center justify-between mb-6">
+              <span className="font-display font-bold text-gold-400">{branding.name}</span>
+              <button onClick={() => setMobileMenuOpen(false)}>
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-1 overflow-y-auto">
+              {allowedNav.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      onNavigate(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={clsx(
+                      'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm',
+                      activePage === item.id ? 'bg-gold-500/20 text-gold-300' : 'text-slate-300'
+                    )}
+                  >
+                    <Icon className="w-4 h-4" />
+                    {t[item.id]}
+                  </button>
+                );
+              })}
+            </div>
+            <button onClick={onLogout} className="mt-4 flex items-center gap-2 px-3 py-2 rounded-xl bg-red-500/10 text-red-300 text-sm">
+              <LogOut className="w-4 h-4" /> {t.logout}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Quick Nav */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-navy-900 border-t border-slate-200 dark:border-navy-800 flex justify-around py-1.5">
+        {(['dashboard', 'pos', 'inventory', 'customers', 'accounting'] as NavPage[])
+          .filter((id) => allowedNav.some((n) => n.id === id))
+          .map((id) => {
+            const Icon = NAV_ITEMS.find((n) => n.id === id)!.icon;
+            const active = activePage === id;
+            return (
+              <button
+                key={id}
+                onClick={() => onNavigate(id)}
+                className={clsx('flex flex-col items-center gap-0.5 px-2 py-1 text-[10px] font-semibold', active ? 'text-gold-600 dark:text-gold-400' : 'text-slate-500')}
+              >
+                <Icon className="w-5 h-5" />
+                {id.toUpperCase()}
+              </button>
+            );
+          })}
+      </nav>
+
+      {/* Command Palette Modal */}
+      {cmdOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 p-4">
+          <div className="fixed inset-0 bg-navy-950/60 backdrop-blur-sm" onClick={() => setCmdOpen(false)} />
+          <div className="relative z-10 w-full max-w-lg rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl overflow-hidden">
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-200 dark:border-navy-800">
+              <Search className="w-4 h-4 text-gold-500" />
+              <input
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Jump to module…"
+                className="flex-1 bg-transparent text-sm focus:outline-none"
+              />
+            </div>
+            <div className="p-2 max-h-72 overflow-y-auto">
+              {filteredCmd.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      onNavigate(item.id);
+                      setCmdOpen(false);
+                      setCmdQuery('');
+                    }}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm hover:bg-slate-100 dark:hover:bg-navy-800 text-left"
+                  >
+                    <Icon className="w-4 h-4 text-gold-500" />
+                    <span>{t[item.id]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

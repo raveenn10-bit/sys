@@ -443,7 +443,7 @@ export async function seedDatabase(db: D1DatabaseLike): Promise<void> {
         `INSERT INTO invoice_payments (id, invoice_id, branch_id, customer_id, payment_method, amount_cents, received_by, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', ?))`
       )
-      .bind(`ip_${id}`, id, branchId, custId, method, paid > 0 ? paid : total, cashierId, offset)
+      .bind(`ip_${id}`, id, branchId, custId, method, Number(paid) > 0 ? Number(paid) : Number(total), cashierId, offset)
       .run();
 
     // Financial ledger entries (Revenue + COGS)

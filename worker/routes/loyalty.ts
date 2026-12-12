@@ -33,7 +33,7 @@ loyaltyRoutes.get('/', requirePermission('loyalty', 'view'), async (c) => {
 });
 
 loyaltyRoutes.get('/lookup/:phone', requirePermission('loyalty', 'view'), async (c) => {
-  const phone = c.req.param('phone').replace(/\s+/g, '');
+  const phone = (c.req.param('phone') || '').replace(/\s+/g, '');
   const acct = await c.env.DB.prepare(`SELECT * FROM loyalty_accounts WHERE phone = ?`).bind(phone).first();
   const config = await getLoyaltyConfig(c.env.DB, c.get('user').business_id);
   return c.json({ account: acct, config });

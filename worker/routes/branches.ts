@@ -102,7 +102,7 @@ branchRoutes.post('/', requirePermission('branches', 'create'), async (c) => {
 
 branchRoutes.patch('/:id', requirePermission('branches', 'edit'), async (c) => {
   const user = c.get('user');
-  const branchId = c.req.param('id');
+  const branchId = c.req.param('id') || '';
   const check = assertBranchAccess(user, branchId);
   if (!check.ok) return c.json({ error: check.message }, 403);
 

@@ -112,7 +112,7 @@ transferRoutes.post('/', requirePermission('transfers', 'create'), async (c) => 
 
 transferRoutes.post('/:id/approve', requirePermission('transfers', 'approve'), async (c) => {
   const user = c.get('user');
-  const id = c.req.param('id');
+  const id = c.req.param('id') || '';
   const upd = await c.env.DB.prepare(
     `UPDATE stock_transfers SET status = 'APPROVED', approved_by = ?, updated_at = datetime('now')
      WHERE id = ? AND status IN ('DRAFT', 'REQUESTED')`
@@ -126,7 +126,7 @@ transferRoutes.post('/:id/approve', requirePermission('transfers', 'approve'), a
 // Dispatch: Deducts source stock atomically via FIFO, preserves batch cost, and increments destination in_transit_milli
 transferRoutes.post('/:id/dispatch', requirePermission('transfers', 'approve'), async (c) => {
   const user = c.get('user');
-  const id = c.req.param('id');
+  const id = c.req.param('id') || '';
 
   const trf = await c.env.DB.prepare(`SELECT * FROM stock_transfers WHERE id = ?`)
     .bind(id)
@@ -194,7 +194,7 @@ transferRoutes.post('/:id/dispatch', requirePermission('transfers', 'approve'), 
 // Receive (Supports Partial Receiving & Damaged Goods During Transfer, prevents duplicate receiving)
 transferRoutes.post('/:id/receive', requirePermission('transfers', 'edit'), async (c) => {
   const user = c.get('user');
-  const id = c.req.param('id');
+  const id = c.req.param('id') || '';
   const body = z
     .object({
       items: z
