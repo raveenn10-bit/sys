@@ -395,3 +395,61 @@ describe('5. Credit Limits, Repayments, Accounting P&L, Configurable Branding & 
     expect(res.status).toBe(404);
   });
 });
+
+describe('12. Paint & Hardware Catalogue (62 products, photos, no prices)', () => {
+  it('loads every catalogue product with a photo, selling sizes and zero prices', async () => {
+    const res = await api('GET', '/api/products?branch_id=ALL', undefined, adminToken);
+    expect(res.status).toBe(200);
+    const products = (res.data.products as Record<string, unknown>[]).filter((p) => String(p.id).startsWith('prod_cat_'));
+    expect(products.length).toBe(62);
+    for (const p of products) {
+      expect(String(p.image_url)).toMatch(/^\/assets\/products\/.+\.webp$/);
+      expect(fs.existsSync(path.resolve(process.cwd(), 'public' + String(p.image_url)))).toBe(true);
+      expect(Number(p.default_retail_cents)).toBe(0);
+      const sus = p.selling_units as Record<string, unknown>[];
+      expect(sus.length).toBeGreaterThan(0);
+      expect(sus.every((u) => Number(u.retail_cents) === 0)).toBe(true);
+    }
+  });
+
+  it('is idempotent and never overwrites prices on re-seed', async () => {
+    const upd = await api(
+      'PUT',
+      '/api/products/prod_cat_dulux_pentalite/prices',
+      {
+        default_retail_cents: 285000,
+        default_wholesale_cents: 270000,
+        default_mrp_cents: 290000,
+        selling_units: [{ id: 'su_cat_dulux_pentalite_1', retail_cents: 285000, wholesale_cents: 270000, mrp_cents: 290000 }],
+      },
+      adminToken
+    );
+    expect(upd.status).toBe(200);
+    await seedDatabase(db);
+    const count = await db.prepare(`SELECT COUNT(*) AS n FROM products WHERE id LIKE 'prod_cat_%'`).first<{ n: number }>();
+    expect(Number(count?.n)).toBe(62);
+    const p = await db.prepare(`SELECT default_retail_cents FROM products WHERE id = 'prod_cat_dulux_pentalite'`).first<{ default_retail_cents: number }>();
+    expect(Number(p?.default_retail_cents)).toBe(285000);
+    const su = await db.prepare(`SELECT retail_cents FROM product_selling_units WHERE id = 'su_cat_dulux_pentalite_1'`).first<{ retail_cents: number }>();
+    expect(Number(su?.retail_cents)).toBe(285000);
+  });
+
+  it('blocks price edits for users without inventory edit permission and rejects bad payloads', async () => {
+    const bad = await api('PUT', '/api/products/prod_cat_dulux_pentalite/prices', { default_retail_cents: -5 }, adminToken);
+    expect(bad.status).toBe(400);
+    const missing = await api(
+      'PUT',
+      '/api/products/does_not_exist/prices',
+      { default_retail_cents: 1, default_wholesale_cents: 1, default_mrp_cents: 1 },
+      adminToken
+    );
+    expect(missing.status).toBe(404);
+    const cashier = await api(
+      'PUT',
+      '/api/products/prod_cat_dulux_pentalite/prices',
+      { default_retail_cents: 1, default_wholesale_cents: 1, default_mrp_cents: 1 },
+      cashierWkToken
+    );
+    expect(cashier.status).toBe(403);
+  });
+});

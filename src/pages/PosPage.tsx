@@ -151,6 +151,10 @@ export function PosPage({
     }
     const key = `${p.id}::${su ? su.id : isCustomFractional ? 'custom_' + qty : 'base'}`;
     const unitPriceCents = priceForTier(p, su);
+    if (unitPriceCents <= 0) {
+      pushToast({ type: 'warning', title: 'Price not set', description: `Set a price for ${p.name} in Inventory → Price first.` });
+      return;
+    }
     setCart((prev) => {
       const idx = prev.findIndex((l) => l.key === key);
       if (idx >= 0) {
@@ -384,7 +388,9 @@ export function PosPage({
                       src={p.image_url || '/assets/cat-paints.webp'}
                       alt={p.name}
                       loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500 ease-out"
+                      className={`w-full h-full group-hover:scale-110 transition-transform duration-500 ease-out ${
+                        (p.image_url || '').startsWith('/assets/products/') ? 'object-contain bg-white p-1' : 'object-cover'
+                      }`}
                     />
                     {p.colour_hex && (
                       <span
@@ -409,7 +415,11 @@ export function PosPage({
                 </div>
                 <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-navy-800 flex items-center justify-between">
                   <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
-                    {formatLkr(priceForTier(p, p.selling_units[0] || null))}
+                    {priceForTier(p, p.selling_units[0] || null) > 0 ? (
+                      formatLkr(priceForTier(p, p.selling_units[0] || null))
+                    ) : (
+                      <span className="font-sans text-[10px] text-amber-600 dark:text-amber-400">Price not set</span>
+                    )}
                   </span>
                   <span className={`text-[10px] font-semibold ${outOfStock ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
                     {formatQtyMilli(p.on_hand_milli, p.base_unit_code)}

@@ -76,7 +76,7 @@ export function Badge({
     gold: 'bg-gold-500/15 text-gold-600 dark:text-gold-400 border border-gold-500/30',
   };
   return (
-    <span className={clsx('inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold', map[tone])}>
+    <span className={clsx('inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap', map[tone])}>
       {children}
     </span>
   );

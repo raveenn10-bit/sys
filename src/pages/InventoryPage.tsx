@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Download, Boxes, SlidersHorizontal, Layers } from 'lucide-react';
+import { Plus, Download, Boxes, SlidersHorizontal, Layers, Tag, Search, AlertCircle } from 'lucide-react';
 import { apiFetch, getAuthToken } from '../lib/api';
 import { formatDateLK, formatLkr, formatQtyMilli } from '../lib/format';
 import { Badge, Button, Card, Modal, useToast } from '../components/ui';
@@ -26,6 +26,17 @@ export function InventoryPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [adjustProd, setAdjustProd] = useState<Record<string, unknown> | null>(null);
   const [unpackProd, setUnpackProd] = useState<Record<string, unknown> | null>(null);
+  const [priceProd, setPriceProd] = useState<Record<string, unknown> | null>(null);
+  const [priceForm, setPriceForm] = useState<{ cost: string; retail: string; wholesale: string; mrp: string; units: Record<string, { retail: string; wholesale: string; mrp: string }> }>({
+    cost: '',
+    retail: '',
+    wholesale: '',
+    mrp: '',
+    units: {},
+  });
+  const [savingPrice, setSavingPrice] = useState(false);
+  const [search, setSearch] = useState('');
+  const [onlyNoPrice, setOnlyNoPrice] = useState(false);
   const { pushToast } = useToast();
 
   // New Product Form State
@@ -119,6 +130,78 @@ export function InventoryPage({
     }
   }
 
+  const toLkrStr = (cents: unknown) => (Number(cents) > 0 ? (Number(cents) / 100).toFixed(2) : '');
+  const toCents = (v: string) => Math.max(0, Math.round((Number(v) || 0) * 100));
+  const hasNoPrice = (p: Record<string, unknown>) => {
+    const sus = (p.selling_units || []) as Record<string, unknown>[];
+    return sus.length > 0 ? sus.every((u) => Number(u.retail_cents) <= 0) : Number(p.default_retail_cents) <= 0;
+  };
+
+  function openPriceEditor(p: Record<string, unknown>) {
+    const sus = (p.selling_units || []) as Record<string, unknown>[];
+    setPriceForm({
+      cost: toLkrStr(p.default_cost_cents),
+      retail: toLkrStr(p.default_retail_cents),
+      wholesale: toLkrStr(p.default_wholesale_cents),
+      mrp: toLkrStr(p.default_mrp_cents),
+      units: Object.fromEntries(
+        sus.map((u) => [String(u.id), { retail: toLkrStr(u.retail_cents), wholesale: toLkrStr(u.wholesale_cents), mrp: toLkrStr(u.mrp_cents) }])
+      ),
+    });
+    setPriceProd(p);
+  }
+
+  async function handleSavePrices(e: React.FormEvent) {
+    e.preventDefault();
+    if (!priceProd) return;
+    setSavingPrice(true);
+    try {
+      const sus = (priceProd.selling_units || []) as Record<string, unknown>[];
+      const unitRows = sus.map((u) => {
+        const f = priceForm.units[String(u.id)] || { retail: '', wholesale: '', mrp: '' };
+        const retail = toCents(f.retail);
+        return {
+          id: String(u.id),
+          retail_cents: retail,
+          wholesale_cents: f.wholesale ? toCents(f.wholesale) : retail,
+          mrp_cents: f.mrp ? toCents(f.mrp) : retail,
+        };
+      });
+      // Base-unit price: derived from the default selling unit when the product sells in packs/tins
+      const def = sus.find((u) => Number(u.is_default) === 1) || sus[0];
+      const defRow = def ? unitRows.find((r) => r.id === String(def.id)) : undefined;
+      const factor = def ? Number(def.conversion_factor_milli) / 1000 : 1;
+      const retail = defRow ? Math.round(defRow.retail_cents / factor) : toCents(priceForm.retail);
+      const wholesale = defRow ? Math.round(defRow.wholesale_cents / factor) : priceForm.wholesale ? toCents(priceForm.wholesale) : retail;
+      const mrp = defRow ? Math.round(defRow.mrp_cents / factor) : priceForm.mrp ? toCents(priceForm.mrp) : retail;
+      await apiFetch(`/api/products/${encodeURIComponent(String(priceProd.id))}/prices`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...(user.can_view_cost_and_profit && priceForm.cost !== '' ? { default_cost_cents: toCents(priceForm.cost) } : {}),
+          default_retail_cents: retail,
+          default_wholesale_cents: wholesale,
+          default_mrp_cents: mrp,
+          selling_units: unitRows,
+        }),
+      });
+      pushToast({ type: 'success', title: 'Prices Saved', description: String(priceProd.name) });
+      setPriceProd(null);
+      loadAll();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Price Update Failed', description: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setSavingPrice(false);
+    }
+  }
+
+  const visibleProducts = products.filter((p) => {
+    if (onlyNoPrice && !hasNoPrice(p)) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return [p.name, p.sku, p.brand_name, p.category_name].some((v) => String(v || '').toLowerCase().includes(q));
+  });
+  const noPriceCount = products.filter(hasNoPrice).length;
+
   async function handleExportCsv() {
     const res = await fetch('/api/products/export/csv', {
       headers: { Authorization: `Bearer ${getAuthToken()}` },
@@ -167,6 +250,32 @@ export function InventoryPage({
       </div>
 
       {tab === 'products' && (
+        <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search product, SKU, brand or category…"
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-600 bg-white dark:bg-navy-900 text-sm"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlyNoPrice((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold border transition ${
+              onlyNoPrice
+                ? 'bg-amber-500 text-navy-950 border-amber-500'
+                : 'border-amber-300 text-amber-700 dark:text-amber-400 dark:border-amber-700/60 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+            }`}
+          >
+            <AlertCircle className="w-3.5 h-3.5" /> Price not set ({noPriceCount})
+          </button>
+          <span className="text-xs text-slate-500 sm:ml-auto">{visibleProducts.length} products</span>
+        </div>
+      )}
+
+      {tab === 'products' && (
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -181,19 +290,29 @@ export function InventoryPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-navy-800">
-                {products.map((p) => {
+                {visibleProducts.map((p) => {
                   const sus = (p.selling_units || []) as Record<string, unknown>[];
+                  const noPrice = hasNoPrice(p);
                   return (
                     <tr key={String(p.id)} className="hover:bg-slate-50/70 dark:hover:bg-navy-800/30">
                       <td className="p-3.5">
                         <div className="flex items-center gap-2.5">
+                          {Boolean(p.image_url) && (
+                            <img
+                              src={String(p.image_url)}
+                              alt=""
+                              loading="lazy"
+                              className="h-10 w-10 rounded-lg object-contain bg-white border border-slate-200 dark:border-navy-700 shrink-0"
+                            />
+                          )}
                           {Boolean(p.colour_hex) && (
                             <span className="h-4 w-4 rounded-full border border-slate-300 shrink-0" style={{ backgroundColor: String(p.colour_hex) }} />
                           )}
                           <div>
                             <div className="font-bold text-navy-900 dark:text-white">{String(p.name)}</div>
                             <div className="text-[11px] text-slate-400 font-mono">
-                              {String(p.sku)} • {String(p.barcode || '')}
+                              {String(p.sku)}
+                              {p.barcode ? ` • ${String(p.barcode)}` : ''}
                             </div>
                           </div>
                         </div>
@@ -213,11 +332,20 @@ export function InventoryPage({
                         {formatQtyMilli(Number(p.in_transit_milli), String(p.base_unit_code))}
                       </td>
                       <td className="p-3.5 text-right font-mono">
-                        <div className="font-bold">{formatLkr(Number(p.default_retail_cents))}</div>
-                        <div className="text-[10px] text-slate-400">WS: {formatLkr(Number(p.default_wholesale_cents))}</div>
+                        {noPrice ? (
+                          <Badge tone="warning">Price not set</Badge>
+                        ) : (
+                          <>
+                            <div className="font-bold">{formatLkr(Number(p.default_retail_cents))}</div>
+                            <div className="text-[10px] text-slate-400">WS: {formatLkr(Number(p.default_wholesale_cents))}</div>
+                          </>
+                        )}
                       </td>
                       <td className="p-3.5 text-right">
                         <div className="flex justify-end gap-1.5">
+                          <Button size="sm" variant={noPrice ? 'gold' : 'secondary'} onClick={() => openPriceEditor(p)}>
+                            <Tag className="w-3.5 h-3.5" /> Price
+                          </Button>
                           <Button size="sm" variant="secondary" onClick={() => setAdjustProd(p)}>
                             <SlidersHorizontal className="w-3.5 h-3.5" /> Adjust
                           </Button>
@@ -354,6 +482,100 @@ export function InventoryPage({
       </Modal>
 
       {/* Stock Adjustment Modal */}
+      <Modal
+        open={Boolean(priceProd)}
+        onClose={() => setPriceProd(null)}
+        title={`Set Prices: ${String(priceProd?.name || '')}`}
+        subtitle="Leave Wholesale / MRP empty to use the Retail price"
+      >
+        {priceProd && (
+          <form onSubmit={handleSavePrices} className="space-y-4">
+            <div className="flex items-center gap-3">
+              {Boolean(priceProd.image_url) && (
+                <img src={String(priceProd.image_url)} alt="" className="h-16 w-16 rounded-xl object-contain bg-white border border-slate-200" />
+              )}
+              <div className="text-xs text-slate-500">
+                <div className="font-mono">{String(priceProd.sku)}</div>
+                <div>{String(priceProd.brand_name || '')} • {String(priceProd.category_name || '')}</div>
+              </div>
+            </div>
+            {user.can_view_cost_and_profit && (
+              <label className="block text-xs font-semibold">
+                Cost per {String(priceProd.base_unit_code)} (Rs.)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={priceForm.cost}
+                  onChange={(e) => setPriceForm({ ...priceForm, cost: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-navy-600 bg-white dark:bg-navy-950 font-mono"
+                />
+              </label>
+            )}
+            {((priceProd.selling_units || []) as Record<string, unknown>[]).length > 0 ? (
+              <div className="rounded-xl border border-slate-200 dark:border-navy-700 overflow-hidden">
+                <div className="grid grid-cols-4 gap-2 px-3 py-2 bg-slate-50 dark:bg-navy-800/70 text-[10px] font-bold uppercase text-slate-500">
+                  <span>Size</span>
+                  <span>Retail (Rs.)</span>
+                  <span>Wholesale</span>
+                  <span>MRP</span>
+                </div>
+                {((priceProd.selling_units || []) as Record<string, unknown>[]).map((u) => {
+                  const id = String(u.id);
+                  const f = priceForm.units[id] || { retail: '', wholesale: '', mrp: '' };
+                  const setF = (k: 'retail' | 'wholesale' | 'mrp', v: string) =>
+                    setPriceForm({ ...priceForm, units: { ...priceForm.units, [id]: { ...f, [k]: v } } });
+                  return (
+                    <div key={id} className="grid grid-cols-4 gap-2 px-3 py-2 items-center border-t border-slate-100 dark:border-navy-800">
+                      <span className="text-xs font-semibold">{String(u.label)}</span>
+                      {(['retail', 'wholesale', 'mrp'] as const).map((k) => (
+                        <input
+                          key={k}
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          required={k === 'retail'}
+                          value={f[k]}
+                          onChange={(e) => setF(k, e.target.value)}
+                          placeholder={k === 'retail' ? '0.00' : 'same'}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-navy-600 bg-white dark:bg-navy-950 font-mono text-xs"
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2">
+                {(['retail', 'wholesale', 'mrp'] as const).map((k) => (
+                  <label key={k} className="block text-xs font-semibold capitalize">
+                    {k} (Rs.)
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required={k === 'retail'}
+                      value={priceForm[k]}
+                      onChange={(e) => setPriceForm({ ...priceForm, [k]: e.target.value })}
+                      placeholder={k === 'retail' ? '0.00' : 'same'}
+                      className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-navy-600 bg-white dark:bg-navy-950 font-mono"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setPriceProd(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="gold" disabled={savingPrice}>
+                <Tag className="w-4 h-4" /> {savingPrice ? 'Saving…' : 'Save Prices'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
       <Modal open={Boolean(adjustProd)} onClose={() => setAdjustProd(null)} title={`Adjust Stock: ${String(adjustProd?.name || '')}`}>
         <form onSubmit={handleAdjust} className="space-y-4 text-xs">
           <select value={adjType} onChange={(e) => setAdjType(e.target.value as typeof adjType)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">

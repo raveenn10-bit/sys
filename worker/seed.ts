@@ -1,5 +1,6 @@
 import type { D1DatabaseLike, PermissionsMap } from './types';
 import { hashSecret } from './middleware/auth';
+import { seedCatalog } from './catalog';
 
 const ALL_MODULES = [
   'dashboard',
@@ -22,7 +23,10 @@ const FULL_PERMS: PermissionsMap = Object.fromEntries(
 
 export async function seedDatabase(db: D1DatabaseLike): Promise<void> {
   const existing = await db.prepare(`SELECT id FROM businesses WHERE id = 'biz_sureshan'`).first();
-  if (existing) return;
+  if (existing) {
+    await seedCatalog(db);
+    return;
+  }
 
   // 1. Business Profile (Client Info: Sureshan Paint Center — Nishan Hansana)
   await db
@@ -499,4 +503,7 @@ export async function seedDatabase(db: D1DatabaseLike): Promise<void> {
        VALUES ('trfi_seed_1', 'trf_seed_1', 'prod_dulux_ws_4l', 5000, 810000)`
     )
     .run();
+
+  // 12. Full paint & hardware catalogue with photos (prices set later by owner)
+  await seedCatalog(db);
 }

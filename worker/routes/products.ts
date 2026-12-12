@@ -231,6 +231,75 @@ productRoutes.post('/', requirePermission('inventory', 'create'), async (c) => {
 });
 
 // Stock Adjustment / Damage / Wastage / Unpack Conversion
+// Set / update product prices (base unit + each selling unit). Keeps price history.
+productRoutes.put('/:id/prices', requirePermission('inventory', 'edit'), async (c) => {
+  const user = c.get('user');
+  const productId = c.req.param('id');
+  const parsed = z
+    .object({
+      default_cost_cents: z.number().int().min(0).optional(),
+      default_retail_cents: z.number().int().min(0),
+      default_wholesale_cents: z.number().int().min(0),
+      default_mrp_cents: z.number().int().min(0),
+      selling_units: z
+        .array(
+          z.object({
+            id: z.string().min(1),
+            retail_cents: z.number().int().min(0),
+            wholesale_cents: z.number().int().min(0),
+            mrp_cents: z.number().int().min(0),
+          })
+        )
+        .default([]),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Invalid price payload' }, 400);
+  const d = parsed.data;
+
+  const prod = await c.env.DB.prepare(
+    `SELECT id, default_retail_cents, default_cost_cents FROM products WHERE id = ? AND business_id = ?`
+  )
+    .bind(productId, user.business_id)
+    .first<{ id: string; default_retail_cents: number; default_cost_cents: number }>();
+  if (!prod) return c.json({ error: 'Product not found' }, 404);
+
+  // Cashiers without cost visibility can never change cost
+  const newCost = user.can_view_cost_and_profit && d.default_cost_cents !== undefined ? d.default_cost_cents : Number(prod.default_cost_cents);
+
+  await c.env.DB.prepare(
+    `UPDATE products SET default_cost_cents = ?, default_retail_cents = ?, default_wholesale_cents = ?, default_mrp_cents = ?,
+       updated_at = datetime('now') WHERE id = ?`
+  )
+    .bind(newCost, d.default_retail_cents, d.default_wholesale_cents, d.default_mrp_cents, productId)
+    .run();
+
+  for (const su of d.selling_units) {
+    await c.env.DB.prepare(
+      `UPDATE product_selling_units SET retail_cents = ?, wholesale_cents = ?, mrp_cents = ? WHERE id = ? AND product_id = ?`
+    )
+      .bind(su.retail_cents, su.wholesale_cents, su.mrp_cents, su.id, productId)
+      .run();
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO price_history (id, product_id, old_retail_cents, new_retail_cents, old_cost_cents, new_cost_cents, changed_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(generateId('ph'), productId, Number(prod.default_retail_cents), d.default_retail_cents, Number(prod.default_cost_cents), newCost, user.id)
+    .run();
+
+  await recordAuditLog(c.env.DB, {
+    businessId: user.business_id,
+    userId: user.id,
+    action: 'UPDATE_PRICES',
+    entityType: 'PRODUCT',
+    entityId: productId,
+    details: { retail_cents: d.default_retail_cents, selling_units: d.selling_units.length },
+  });
+
+  return c.json({ success: true });
+});
+
 productRoutes.post('/adjust', requirePermission('inventory', 'edit'), async (c) => {
   const user = c.get('user');
   const parsed = z
