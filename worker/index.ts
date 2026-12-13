@@ -11,6 +11,7 @@ import { supplierRoutes } from './routes/suppliers';
 import { accountingRoutes } from './routes/accounting';
 import { loyaltyRoutes } from './routes/loyalty';
 import { dashboardRoutes } from './routes/dashboard';
+import { reportRoutes } from './routes/reports';
 import { settingsRoutes } from './routes/settings';
 import { seedDatabase } from './seed';
 
@@ -49,6 +50,7 @@ export function createApp() {
   app.route('/api/accounting', accountingRoutes);
   app.route('/api/loyalty', loyaltyRoutes);
   app.route('/api/dashboard', dashboardRoutes);
+  app.route('/api/reports', reportRoutes);
   app.route('/api/settings', settingsRoutes);
 
   // Phase 02 Readiness: Public Online Catalog API (Disabled by default in Phase 01)

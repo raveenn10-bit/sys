@@ -18,12 +18,13 @@ const AccountingPage = lazyWithRecovery(() => import('./pages/AccountingPage').t
 const LoyaltyPage = lazyWithRecovery(() => import('./pages/LoyaltyPage').then((m) => ({ default: m.LoyaltyPage })));
 const BranchesPage = lazyWithRecovery(() => import('./pages/BranchesPage').then((m) => ({ default: m.BranchesPage })));
 const TeamPage = lazyWithRecovery(() => import('./pages/TeamPage').then((m) => ({ default: m.TeamPage })));
+const ReportsPage = lazyWithRecovery(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
 const SettingsPage = lazyWithRecovery(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 function AppShell() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
-  const PAGES: NavPage[] = ['dashboard', 'pos', 'inventory', 'transfers', 'customers', 'suppliers', 'accounting', 'loyalty', 'branches', 'team', 'settings'];
+  const PAGES: NavPage[] = ['dashboard', 'pos', 'inventory', 'transfers', 'customers', 'suppliers', 'accounting', 'reports', 'loyalty', 'branches', 'team', 'settings'];
   const pageFromHash = (): NavPage | null => {
     const h = window.location.hash.replace(/^#\/?/, '') as NavPage;
     return PAGES.includes(h) ? h : null;
@@ -195,6 +196,7 @@ function AppShell() {
             onQueueChange={() => setPendingSyncCount(getOfflineQueue().length)}
           />
         )}
+        {activePage === 'reports' && <ReportsPage selectedBranchId={selectedBranchId} branding={branding} />}
         {activePage === 'inventory' && <InventoryPage selectedBranchId={selectedBranchId} branches={branches} user={user} />}
         {activePage === 'transfers' && <TransfersPage selectedBranchId={selectedBranchId} branches={branches} />}
         {activePage === 'customers' && <CustomersPage selectedBranchId={selectedBranchId} branches={branches} />}

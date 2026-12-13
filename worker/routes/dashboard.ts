@@ -5,7 +5,7 @@ import { requireAuth, resolveScopedBranchIds } from '../middleware/auth';
 export const dashboardRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 dashboardRoutes.use('*', requireAuth);
 
-function resolveDateRange(range: string, customFrom?: string, customTo?: string): { from: string; to: string } {
+export function resolveDateRange(range: string, customFrom?: string, customTo?: string): { from: string; to: string } {
   const now = new Date(Date.now() + 5.5 * 3600_000); // Asia/Colombo
   const fmt = (d: Date) => d.toISOString().slice(0, 10);
   const today = fmt(now);

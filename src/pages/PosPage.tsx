@@ -13,6 +13,7 @@ import {
   Droplets,
   Boxes,
   Clock,
+  Plus,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -109,6 +110,15 @@ export function PosPage({
   // Held Bills, History & Print
   const [heldModalOpen, setHeldModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  // Phone: hide the floating 'View Bill' bar while the bill itself is on screen
+  const [billInView, setBillInView] = useState(true);
+  useEffect(() => {
+    const el = document.getElementById('pos-cart');
+    if (!el || !('IntersectionObserver' in window)) return;
+    const io = new IntersectionObserver(([entry]) => setBillInView(entry.isIntersecting), { threshold: 0.15 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
   const [printData, setPrintData] = useState<PrintableInvoiceData | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -317,7 +327,7 @@ export function PosPage({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
       {/* Left: Fast Product Grid & Barcode Search */}
-      <div className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0">
+      <div id="pos-products" className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0 scroll-mt-20">
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap gap-2 items-center">
             <div className="relative flex-1 min-w-0 basis-full sm:basis-auto sm:min-w-[220px]">
@@ -438,10 +448,18 @@ export function PosPage({
       </div>
 
       {/* Right: Billing Cart & Split/Credit/Loyalty Checkout */}
-      <Card id="pos-cart" className="lg:col-span-5 xl:col-span-4 p-4 space-y-4 lg:sticky lg:top-20 min-w-0 scroll-mt-20">
+      <Card id="pos-cart" className="order-first lg:order-none lg:col-span-5 xl:col-span-4 p-4 space-y-4 lg:sticky lg:top-20 min-w-0 scroll-mt-20">
         <div className="flex items-center justify-between">
           <h2 className="font-display font-bold text-base">Active Bill</h2>
           <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant="gold"
+              className="lg:hidden"
+              onClick={() => document.getElementById('pos-products')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Items
+            </Button>
             <Button size="sm" variant="secondary" onClick={handleHoldBill} disabled={!cart.length}>
               <PauseCircle className="w-3.5 h-3.5" /> Hold
             </Button>
@@ -806,7 +824,7 @@ export function PosPage({
 
       {/* Phone: floating cart bar */}
       <AnimatePresence>
-        {cart.length > 0 && (
+        {cart.length > 0 && !billInView && (
           <motion.button
             type="button"
             initial={{ y: 80, opacity: 0 }}

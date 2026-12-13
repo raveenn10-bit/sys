@@ -23,6 +23,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Globe,
+  BarChart3,
 } from 'lucide-react';
 import { I18N, type Lang } from '../lib/format';
 import { clsx } from 'clsx';
@@ -37,6 +38,7 @@ export type NavPage =
   | 'suppliers'
   | 'accounting'
   | 'loyalty'
+  | 'reports'
   | 'branches'
   | 'team'
   | 'settings';
@@ -70,6 +72,7 @@ const NAV_ITEMS: Array<{ id: NavPage; icon: React.ComponentType<{ className?: st
   { id: 'customers', icon: Users, permModule: 'customers' },
   { id: 'suppliers', icon: Truck, permModule: 'suppliers' },
   { id: 'accounting', icon: Landmark, permModule: 'accounting' },
+  { id: 'reports', icon: BarChart3, permModule: 'reports' },
   { id: 'loyalty', icon: Award, permModule: 'loyalty' },
   { id: 'branches', icon: Building2, permModule: 'branches' },
   { id: 'team', icon: ShieldCheck, permModule: 'team' },

@@ -515,3 +515,31 @@ describe('13. Full admin CRUD — edit & remove everything', () => {
     expect((after.data.branches as unknown[]).length).toBe(list.length - 1);
   });
 });
+
+describe('14. Sales & profit reports', () => {
+  it('returns invoices, sales, returns and net profit that match the ledger rules', async () => {
+    const res = await api('GET', '/api/reports/sales?branch_id=ALL&range=all', undefined, adminToken);
+    expect(res.status).toBe(200);
+    const s = res.data.summary as Record<string, number>;
+    expect(s.invoice_count).toBeGreaterThan(0);
+    expect(s.net_sales_cents).toBe(s.sales_cents - s.refund_cents);
+    expect(s.net_profit_cents).toBe(s.gross_profit_cents - s.expense_cents);
+    const inv = res.data.invoices as { total: number; rows: Record<string, unknown>[] };
+    expect(inv.rows.length).toBeGreaterThan(0);
+    const num = String(inv.rows[0].invoice_number);
+    const search = await api('GET', `/api/reports/sales?branch_id=ALL&range=all&q=${encodeURIComponent(num)}`, undefined, adminToken);
+    expect((search.data.invoices as { total: number }).total).toBe(1);
+    const custom = await api('GET', '/api/reports/sales?branch_id=ALL&range=custom&from=2000-01-01&to=2000-01-02', undefined, adminToken);
+    expect((custom.data.summary as Record<string, number>).invoice_count).toBe(0);
+  });
+
+  it('hides cost and profit from roles without profit clearance', async () => {
+    const res = await api('GET', '/api/reports/sales?range=all', undefined, cashierWkToken);
+    if (res.status === 200) {
+      expect(res.data.summary).not.toHaveProperty('net_profit_cents');
+      expect(res.data.can_view_profit).toBe(false);
+    } else {
+      expect(res.status).toBe(403);
+    }
+  });
+});
