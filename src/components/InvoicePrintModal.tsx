@@ -86,7 +86,7 @@ export function InvoicePrintModal({
             </div>
           </div>
 
-          <table className="w-full mb-3">
+          <table className="no-cards w-full mb-3">
             <thead>
               <tr className="border-b border-slate-400 text-left">
                 <th className="py-1">Item</th>

@@ -122,6 +122,28 @@ export function Layout({
     return Boolean(user.permissions[item.permModule]?.includes('view'));
   });
 
+  // Phones: tables become stacked cards; copy column headers into each cell as labels
+  useEffect(() => {
+    const label = () => {
+      document.querySelectorAll<HTMLTableElement>('main table:not(.no-cards)').forEach((table) => {
+        const heads = Array.from(table.querySelectorAll('thead th')).map((th) => (th.textContent || '').trim());
+        if (!heads.length) return;
+        table.classList.add('rt');
+        table.querySelectorAll('tbody tr').forEach((tr) => {
+          Array.from(tr.children).forEach((td, idx) => {
+            const h = heads[idx] || '';
+            if (td.getAttribute('data-label') !== h) td.setAttribute('data-label', h);
+          });
+        });
+      });
+    };
+    label();
+    const mo = new MutationObserver(() => window.requestAnimationFrame(label));
+    const main = document.querySelector('main');
+    if (main) mo.observe(main, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -239,12 +261,12 @@ export function Layout({
             </button>
 
             {/* Global Branch Switcher */}
-            <div className="flex items-center gap-2 bg-slate-100 dark:bg-navy-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-navy-700">
+            <div className="flex items-center gap-2 bg-slate-100 dark:bg-navy-800 px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-navy-700 min-w-0">
               <Building2 className="w-4 h-4 text-gold-600 dark:text-gold-400 shrink-0" />
               <select
                 value={selectedBranchId}
                 onChange={(e) => onSelectBranch(e.target.value)}
-                className="bg-transparent text-xs sm:text-sm font-semibold text-navy-900 dark:text-white focus:outline-none max-w-[180px] sm:max-w-[260px]"
+                className="bg-transparent text-xs sm:text-sm font-semibold text-navy-900 dark:text-white focus:outline-none w-full max-w-[120px] sm:max-w-[260px] truncate"
               >
                 {user.can_access_all_branches && <option value="ALL" className="text-slate-900">{t.allBranches}</option>}
                 {branches.map((b) => (
@@ -368,7 +390,7 @@ export function Layout({
       )}
 
       {/* Mobile Bottom Quick Nav */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-navy-900 border-t border-slate-200 dark:border-navy-800 flex justify-around py-1.5">
+      <nav className="mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-navy-900/95 backdrop-blur-md border-t border-slate-200 dark:border-navy-800 flex justify-around pt-1.5">
         {(['dashboard', 'pos', 'inventory', 'customers', 'accounting'] as NavPage[])
           .filter((id) => allowedNav.some((n) => n.id === id))
           .map((id) => {
@@ -378,10 +400,22 @@ export function Layout({
               <button
                 key={id}
                 onClick={() => onNavigate(id)}
-                className={clsx('flex flex-col items-center gap-0.5 px-2 py-1 text-[10px] font-semibold', active ? 'text-gold-600 dark:text-gold-400' : 'text-slate-500')}
+                className={clsx(
+                  'relative flex-1 flex flex-col items-center gap-0.5 px-1 py-1.5 text-[10px] font-semibold transition-colors active:scale-95',
+                  active ? 'text-gold-600 dark:text-gold-400' : 'text-slate-500'
+                )}
               >
-                <Icon className="w-5 h-5" />
-                {id.toUpperCase()}
+                {active && (
+                  <motion.span
+                    layoutId="bottom-nav-pill"
+                    transition={{ type: 'spring', stiffness: 500, damping: 36 }}
+                    className="absolute inset-x-2 inset-y-0.5 rounded-xl bg-gold-500/15"
+                  />
+                )}
+                <motion.span animate={{ y: active ? -2 : 0, scale: active ? 1.12 : 1 }} className="relative">
+                  <Icon className="w-5 h-5" />
+                </motion.span>
+                <span className="relative">{id === 'dashboard' ? 'Dashboard' : t[id] ? String(t[id]).split(' ')[0] : id}</span>
               </button>
             );
           })}

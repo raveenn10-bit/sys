@@ -6,12 +6,15 @@ import { clsx } from 'clsx';
 export function Card({
   children,
   className,
+  id,
 }: {
   children: React.ReactNode;
   className?: string;
+  id?: string;
 }) {
   return (
     <div
+      id={id}
       className={clsx(
         'ui-card rounded-2xl border border-slate-300/90 dark:border-navy-600/80 bg-white dark:bg-navy-900/90 shadow-sm',
         className
@@ -121,7 +124,7 @@ export function Modal({
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -130,16 +133,17 @@ export function Modal({
             className="fixed inset-0 bg-navy-950/70 backdrop-blur-sm"
           />
           <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 16 }}
+            initial={{ opacity: 0, scale: 0.97, y: 40 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 10 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            exit={{ opacity: 0, scale: 0.98, y: 40 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 32 }}
             className={clsx(
-              'relative z-10 w-full rounded-2xl bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-600 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]',
+              'modal-panel relative z-10 w-full rounded-t-3xl sm:rounded-2xl bg-white dark:bg-navy-900 border border-slate-300 dark:border-navy-600 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[90vh]',
               maxWidth
             )}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-navy-700/80 bg-gradient-to-r from-gold-500/10 via-transparent to-transparent">
+            <div className="sm:hidden mx-auto mt-2 h-1.5 w-12 rounded-full bg-slate-300 dark:bg-navy-600" aria-hidden="true" />
+            <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-navy-700/80 bg-gradient-to-r from-gold-500/10 via-transparent to-transparent">
               <div>
                 <h3 className="text-lg font-bold text-navy-900 dark:text-white">{title}</h3>
                 {subtitle && <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{subtitle}</p>}

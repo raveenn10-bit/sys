@@ -1,3 +1,4 @@
+import { motion, AnimatePresence } from 'framer-motion';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
@@ -314,12 +315,12 @@ export function PosPage({
   const heldBills = getLocalDraftBills();
 
   return (
-    <div className="grid lg:grid-cols-12 gap-5 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
       {/* Left: Fast Product Grid & Barcode Search */}
-      <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+      <div className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0">
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap gap-2 items-center">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative flex-1 min-w-0 basis-full sm:basis-auto sm:min-w-[220px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input
                 ref={searchRef}
@@ -354,7 +355,7 @@ export function PosPage({
             </Button>
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <div className="chip-scroll flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 snap-x">
             {categories.map((cat) => (
               <button
                 key={cat}
@@ -380,7 +381,7 @@ export function PosPage({
                 key={p.id}
                 disabled={outOfStock}
                 onClick={() => addProductToCart(p)}
-                className="pos-card group text-left rounded-2xl border border-slate-200 dark:border-navy-700 bg-white dark:bg-navy-900 p-3 hover:border-gold-500 hover:shadow-gold hover:-translate-y-1 active:scale-[0.97] transition-all duration-300 disabled:opacity-45 disabled:hover:translate-y-0 flex flex-col justify-between"
+                className="pos-card group text-left rounded-2xl border border-slate-200 dark:border-navy-700 bg-white dark:bg-navy-900 p-3 hover:border-gold-500 hover:shadow-gold hover:-translate-y-1 active:scale-[0.97] transition-all duration-300 disabled:opacity-75 disabled:hover:translate-y-0 disabled:hover:shadow-none disabled:hover:border-slate-200 relative flex flex-col justify-between"
               >
                 <div>
                   <div className="relative h-24 rounded-xl overflow-hidden bg-slate-100 dark:bg-navy-950 mb-2.5">
@@ -398,6 +399,11 @@ export function PosPage({
                         style={{ backgroundColor: p.colour_hex }}
                         title={p.colour_code || ''}
                       />
+                    )}
+                    {outOfStock && (
+                      <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-red-500/90 text-white text-[9px] font-bold uppercase tracking-wide">
+                        Out of stock
+                      </span>
                     )}
                     {p.allow_fractional === 1 && (
                       <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-navy-950/85 text-gold-400 text-[10px] font-bold flex items-center gap-0.5">
@@ -432,7 +438,7 @@ export function PosPage({
       </div>
 
       {/* Right: Billing Cart & Split/Credit/Loyalty Checkout */}
-      <Card className="lg:col-span-5 xl:col-span-4 p-4 space-y-4 sticky top-20">
+      <Card id="pos-cart" className="lg:col-span-5 xl:col-span-4 p-4 space-y-4 lg:sticky lg:top-20 min-w-0 scroll-mt-20">
         <div className="flex items-center justify-between">
           <h2 className="font-display font-bold text-base">Active Bill</h2>
           <div className="flex gap-1.5">
@@ -797,6 +803,34 @@ export function PosPage({
       </Modal>
 
       <InvoicePrintModal open={Boolean(printData)} onClose={() => setPrintData(null)} data={printData} />
+
+      {/* Phone: floating cart bar */}
+      <AnimatePresence>
+        {cart.length > 0 && (
+          <motion.button
+            type="button"
+            initial={{ y: 80, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 80, opacity: 0 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            onClick={() => document.getElementById('pos-cart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className="pos-cart-bar lg:hidden fixed inset-x-3 z-30 flex items-center justify-between gap-3 rounded-2xl bg-navy-900 text-white px-4 py-3 shadow-2xl border border-gold-500/40"
+          >
+            <span className="flex items-center gap-2 text-sm font-semibold">
+              <motion.span
+                key={cart.length}
+                initial={{ scale: 1.5 }}
+                animate={{ scale: 1 }}
+                className="grid place-items-center w-7 h-7 rounded-full bg-gold-500 text-navy-950 text-xs font-bold"
+              >
+                {cart.length}
+              </motion.span>
+              View Bill
+            </span>
+            <span className="font-mono font-bold text-gold-300">{formatLkr(grandTotalCents)}</span>
+          </motion.button>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -343,7 +343,7 @@ export function TeamPage({ branches }: { branches: BranchSummary[] }) {
             <label className="inline-flex items-center gap-2"><input type="checkbox" checked={roleForm.cost} onChange={(e) => setRoleForm({ ...roleForm, cost: e.target.checked })} /> See cost & profit</label>
           </div>
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-navy-700">
-            <table className="w-full text-xs">
+            <table className="no-cards w-full text-xs">
               <thead className="bg-slate-50 dark:bg-navy-800/70 text-slate-500 uppercase">
                 <tr>
                   <th className="p-2 text-left">Module</th>
