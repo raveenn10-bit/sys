@@ -76,6 +76,14 @@ const NAV_ITEMS: Array<{ id: NavPage; icon: React.ComponentType<{ className?: st
   { id: 'settings', icon: Settings, permModule: 'settings' },
 ];
 
+/** UI guard mirroring the server-side RBAC (the API still enforces every permission). */
+export function canSeePage(user: UserProfile, page: NavPage): boolean {
+  const item = NAV_ITEMS.find((n) => n.id === page);
+  if (!item) return false;
+  if (user.role_slug === 'super_admin' || !item.permModule) return true;
+  return Boolean(user.permissions[item.permModule]?.includes('view'));
+}
+
 export function Layout({
   activePage,
   onNavigate,
@@ -117,10 +125,7 @@ export function Layout({
   const [cmdQuery, setCmdQuery] = useState('');
   const t = I18N[lang];
 
-  const allowedNav = NAV_ITEMS.filter((item) => {
-    if (user.role_slug === 'super_admin' || !item.permModule) return true;
-    return Boolean(user.permissions[item.permModule]?.includes('view'));
-  });
+  const allowedNav = NAV_ITEMS.filter((item) => canSeePage(user, item.id));
 
   // Phones: tables become stacked cards; copy column headers into each cell as labels
   useEffect(() => {

@@ -1,27 +1,44 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { lazyWithRecovery } from './lib/chunk-recovery';
 import { apiFetch, getAuthToken, getOfflineQueue, setAuthToken, syncOfflineQueue } from './lib/api';
-import { Layout, type BranchSummary, type NavPage, type UserProfile } from './components/Layout';
+import { Layout, canSeePage, type BranchSummary, type NavPage, type UserProfile } from './components/Layout';
 import { Skeleton, ToastProvider, useToast } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
 import type { Lang } from './lib/format';
 
 // Route-based code splitting for fast initial load
-const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
-const PosPage = lazy(() => import('./pages/PosPage').then((m) => ({ default: m.PosPage })));
-const InventoryPage = lazy(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })));
-const TransfersPage = lazy(() => import('./pages/TransfersPage').then((m) => ({ default: m.TransfersPage })));
-const CustomersPage = lazy(() => import('./pages/CustomersPage').then((m) => ({ default: m.CustomersPage })));
-const SuppliersPage = lazy(() => import('./pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })));
-const AccountingPage = lazy(() => import('./pages/AccountingPage').then((m) => ({ default: m.AccountingPage })));
-const LoyaltyPage = lazy(() => import('./pages/LoyaltyPage').then((m) => ({ default: m.LoyaltyPage })));
-const BranchesPage = lazy(() => import('./pages/BranchesPage').then((m) => ({ default: m.BranchesPage })));
-const TeamPage = lazy(() => import('./pages/TeamPage').then((m) => ({ default: m.TeamPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const DashboardPage = lazyWithRecovery(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const PosPage = lazyWithRecovery(() => import('./pages/PosPage').then((m) => ({ default: m.PosPage })));
+const InventoryPage = lazyWithRecovery(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })));
+const TransfersPage = lazyWithRecovery(() => import('./pages/TransfersPage').then((m) => ({ default: m.TransfersPage })));
+const CustomersPage = lazyWithRecovery(() => import('./pages/CustomersPage').then((m) => ({ default: m.CustomersPage })));
+const SuppliersPage = lazyWithRecovery(() => import('./pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })));
+const AccountingPage = lazyWithRecovery(() => import('./pages/AccountingPage').then((m) => ({ default: m.AccountingPage })));
+const LoyaltyPage = lazyWithRecovery(() => import('./pages/LoyaltyPage').then((m) => ({ default: m.LoyaltyPage })));
+const BranchesPage = lazyWithRecovery(() => import('./pages/BranchesPage').then((m) => ({ default: m.BranchesPage })));
+const TeamPage = lazyWithRecovery(() => import('./pages/TeamPage').then((m) => ({ default: m.TeamPage })));
+const SettingsPage = lazyWithRecovery(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 function AppShell() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
-  const [activePage, setActivePage] = useState<NavPage>('dashboard');
+  const PAGES: NavPage[] = ['dashboard', 'pos', 'inventory', 'transfers', 'customers', 'suppliers', 'accounting', 'loyalty', 'branches', 'team', 'settings'];
+  const pageFromHash = (): NavPage | null => {
+    const h = window.location.hash.replace(/^#\/?/, '') as NavPage;
+    return PAGES.includes(h) ? h : null;
+  };
+  const [activePage, setActivePageState] = useState<NavPage>(() => pageFromHash() || 'dashboard');
+  // Keep the open module in the URL (#/pos) so refresh, reload-after-update and the phone Back button work
+  const setActivePage = (page: NavPage) => {
+    setActivePageState(page);
+    if (pageFromHash() !== page) window.history.pushState(null, '', `#/${page}`);
+  };
+  useEffect(() => {
+    const onPop = () => setActivePageState(pageFromHash() || 'dashboard');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
   const [branches, setBranches] = useState<BranchSummary[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [branding, setBranding] = useState<{ name: string; phone: string; logo_url?: string | null; tagline?: string; business_hours?: string; invoice_footer?: string }>({
@@ -100,7 +117,7 @@ function AppShell() {
           const me = await apiFetch<{ user: UserProfile }>('/api/auth/me');
           setUser(me.user);
           await loadBranches(me.user);
-          if (me.user.role_slug === 'cashier') setActivePage('pos');
+          if (me.user.role_slug === 'cashier' && !pageFromHash()) setActivePage('pos');
         } catch {
           setAuthToken(null);
         }
@@ -163,6 +180,10 @@ function AppShell() {
       onSyncNow={handleSyncNow}
       onLogout={handleLogout}
     >
+      {!canSeePage(user, activePage) ? (
+        <div className="p-8 text-center text-sm text-slate-500">You do not have access to this module.</div>
+      ) : (
+      <ErrorBoundary scope={activePage} key={activePage}>
       <Suspense fallback={<Skeleton className="h-96" />}>
         {activePage === 'dashboard' && <DashboardPage selectedBranchId={selectedBranchId} />}
         {activePage === 'pos' && (
@@ -184,6 +205,8 @@ function AppShell() {
         {activePage === 'team' && <TeamPage branches={branches} />}
         {activePage === 'settings' && <SettingsPage onBrandingUpdated={loadBranding} />}
       </Suspense>
+      </ErrorBoundary>
+      )}
     </Layout>
   );
 }

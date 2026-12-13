@@ -73,4 +73,12 @@ export function createApp() {
 }
 
 const app = createApp();
+// Unknown API routes and missing build files: a real 404 that is never cached,
+// so a stale page can never receive HTML in place of a JavaScript chunk.
+app.notFound((c) => {
+  c.header('Cache-Control', 'no-store');
+  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Not found' }, 404);
+  return c.text('Not found', 404);
+});
+
 export default app;
