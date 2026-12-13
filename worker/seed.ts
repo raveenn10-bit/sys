@@ -114,7 +114,7 @@ export async function seedDatabase(db: D1DatabaseLike): Promise<void> {
   }
 
   // 4. Users (Hashed passwords & 4-digit Cashier PINs — fast 10k iterations in demo seed, 100k on new passwords)
-  const adminHash = await hashSecret('Admin@2026', 10_000);
+  const adminHash = await hashSecret('Admin2026', 10_000);
   const mgrHash = await hashSecret('Manager@2026', 10_000);
   const cashierHash = await hashSecret('Cashier@2026', 10_000);
   const accHash = await hashSecret('Account@2026', 10_000);
@@ -139,7 +139,13 @@ export async function seedDatabase(db: D1DatabaseLike): Promise<void> {
       )
       .bind(...u)
       .run();
+  }  // Owner signs in with the username "Admin" (column added by migration 0002)
+  try {
+    await db.prepare(`UPDATE users SET username = 'Admin' WHERE id = 'usr_owner' AND username IS NULL`).run();
+  } catch {
+    /* username column not present */
   }
+
 
   // Assign branch memberships
   const memberships = [

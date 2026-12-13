@@ -12,13 +12,16 @@ import { generateId, nowIso } from '../services/money';
 
 export const authRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 
+// "username" may be a username (e.g. Admin) or an email; "email" kept for older clients
 const loginSchema = z.object({
-  email: z.string().email(),
+  username: z.string().min(1).optional(),
+  email: z.string().min(1).optional(),
   password: z.string().min(4),
 });
 
 const pinLoginSchema = z.object({
-  email: z.string().email(),
+  username: z.string().min(1).optional(),
+  email: z.string().min(1).optional(),
   pin: z.string().regex(/^\d{4}$/, 'PIN must be exactly 4 digits'),
   branch_id: z.string().optional(),
 });
@@ -26,16 +29,18 @@ const pinLoginSchema = z.object({
 authRoutes.post('/login', async (c) => {
   const parsed = loginSchema.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) {
-    return c.json({ error: 'Invalid email or password format', details: parsed.error.flatten() }, 400);
+    return c.json({ error: 'Invalid username or password format', details: parsed.error.flatten() }, 400);
   }
-  const { email, password } = parsed.data;
+  const { password } = parsed.data;
+  const email = (parsed.data.username || parsed.data.email || '').trim();
+  if (!email) return c.json({ error: 'Username is required' }, 400);
   const user = await c.env.DB.prepare(
     `SELECT u.*, r.slug AS role_slug, r.name AS role_name,
             r.can_access_all_branches, r.can_view_cost_and_profit, r.permissions_json
      FROM users u JOIN roles r ON r.id = u.role_id
-     WHERE LOWER(u.email) = LOWER(?)`
+     WHERE LOWER(u.email) = LOWER(?) OR LOWER(u.username) = LOWER(?)`
   )
-    .bind(email)
+    .bind(email, email)
     .first<Record<string, unknown>>();
 
   if (!user || Number(user.is_active) !== 1) {
@@ -93,6 +98,7 @@ authRoutes.post('/login', async (c) => {
       id: user.id,
       full_name: user.full_name,
       email: user.email,
+      username: user.username,
       role_slug: user.role_slug,
       role_name: user.role_name,
       can_access_all_branches: Number(user.can_access_all_branches) === 1,
@@ -107,16 +113,18 @@ authRoutes.post('/login', async (c) => {
 authRoutes.post('/pin-login', async (c) => {
   const parsed = pinLoginSchema.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) {
-    return c.json({ error: 'Valid email and 4-digit PIN are required' }, 400);
+    return c.json({ error: 'Valid username and 4-digit PIN are required' }, 400);
   }
-  const { email, pin, branch_id } = parsed.data;
+  const { pin, branch_id } = parsed.data;
+  const email = (parsed.data.username || parsed.data.email || '').trim();
+  if (!email) return c.json({ error: 'Username is required' }, 400);
   const user = await c.env.DB.prepare(
     `SELECT u.*, r.slug AS role_slug, r.name AS role_name,
             r.can_access_all_branches, r.can_view_cost_and_profit, r.permissions_json
      FROM users u JOIN roles r ON r.id = u.role_id
-     WHERE LOWER(u.email) = LOWER(?)`
+     WHERE LOWER(u.email) = LOWER(?) OR LOWER(u.username) = LOWER(?)`
   )
-    .bind(email)
+    .bind(email, email)
     .first<Record<string, unknown>>();
 
   if (!user || Number(user.is_active) !== 1 || !user.pin_hash) {
@@ -169,6 +177,7 @@ authRoutes.post('/pin-login', async (c) => {
       id: user.id,
       full_name: user.full_name,
       email: user.email,
+      username: user.username,
       role_slug: user.role_slug,
       role_name: user.role_name,
       can_access_all_branches: Number(user.can_access_all_branches) === 1,

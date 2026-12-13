@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Lock, Mail, KeyRound, ShieldCheck, ArrowRight, Sparkles } from 'lucide-react';
+import { Lock, User, KeyRound, ShieldCheck, ArrowRight, Sparkles } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { Button, useToast } from '../components/ui';
 import type { UserProfile } from '../components/Layout';
@@ -13,8 +13,8 @@ export function LoginPage({
   onSuccess: (user: UserProfile) => void;
 }) {
   const [mode, setMode] = useState<'password' | 'pin'>('password');
-  const [email, setEmail] = useState('nishanhansana@gmail.com');
-  const [password, setPassword] = useState('Admin@2026');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
   const { pushToast } = useToast();
@@ -24,7 +24,7 @@ export function LoginPage({
     setLoading(true);
     try {
       const endpoint = mode === 'password' ? '/api/auth/login' : '/api/auth/pin-login';
-      const payload = mode === 'password' ? { email, password } : { email, pin };
+      const payload = mode === 'password' ? { username: email.trim(), password } : { username: email.trim(), pin };
       const res = await apiFetch<{ token: string; user: UserProfile }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -137,8 +137,6 @@ export function LoginPage({
               type="button"
               onClick={() => {
                 setMode('pin');
-                setEmail('dilshan.wk@sureshanpaints.lk');
-                setPin('2222');
               }}
               className={`py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
                 mode === 'pin' ? 'bg-gold-500 text-navy-950 shadow' : 'text-slate-400 hover:text-white'
@@ -150,12 +148,15 @@ export function LoginPage({
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Staff Email</label>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Username</label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                 <input
-                  type="email"
+                  type="text"
                   required
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  placeholder="Admin"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-navy-900 border border-navy-700 text-sm text-white focus:outline-none focus:border-gold-500"
@@ -198,62 +199,6 @@ export function LoginPage({
             </Button>
           </form>
 
-          {/* Demo Role Quick-Fill (Test Environment Only) */}
-          <div className="pt-4 border-t border-navy-800">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
-              Demo Environment Quick Access
-            </p>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('password');
-                  setEmail('nishanhansana@gmail.com');
-                  setPassword('Admin@2026');
-                }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
-              >
-                <div className="font-semibold text-gold-400">Super Admin</div>
-                <div className="text-[10px] text-slate-400">All Branches • Full P&L</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('pin');
-                  setEmail('dilshan.wk@sureshanpaints.lk');
-                  setPin('2222');
-                }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
-              >
-                <div className="font-semibold text-blue-400">Waikkala Cashier</div>
-                <div className="text-[10px] text-slate-400">PIN: 2222 • Branch-Scoped</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('pin');
-                  setEmail('sanduni.mg@sureshanpaints.lk');
-                  setPin('3333');
-                }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
-              >
-                <div className="font-semibold text-emerald-400">Maradagahamula</div>
-                <div className="text-[10px] text-slate-400">PIN: 3333 • Cashier</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('password');
-                  setEmail('accounts@sureshanpaints.lk');
-                  setPassword('Account@2026');
-                }}
-                className="p-2.5 rounded-xl bg-navy-900 hover:bg-navy-800 border border-navy-600 hover:border-gold-500/60 hover:-translate-y-0.5 transition-all duration-200 text-left"
-              >
-                <div className="font-semibold text-purple-400">Accountant</div>
-                <div className="text-[10px] text-slate-400">Combined Finance & P&L</div>
-              </button>
-            </div>
-          </div>
         </motion.div>
       </div>
     </div>

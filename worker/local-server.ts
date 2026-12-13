@@ -13,8 +13,13 @@ const dbPath = path.resolve(process.cwd(), 'local-dev.db');
 const sqlite = fs.existsSync(dbPath) ? new SQL.Database(fs.readFileSync(dbPath)) : new SQL.Database();
 sqlite.run('PRAGMA foreign_keys = ON;');
 
-const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'migrations/0001_initial_schema.sql'), 'utf-8');
-sqlite.exec(schemaSql);
+for (const f of fs.readdirSync(path.resolve(process.cwd(), 'migrations')).filter((f) => f.endsWith('.sql')).sort()) {
+  const sql = fs.readFileSync(path.resolve(process.cwd(), 'migrations', f), 'utf-8');
+  if (f.startsWith('0001')) sqlite.exec(sql);
+  else for (const stmt of sql.split(';').map((x) => x.replace(/--.*$/gm, '').trim()).filter(Boolean)) {
+    try { sqlite.exec(stmt); } catch { /* already applied */ }
+  }
+}
 
 const db = createSqlJsD1Adapter(sqlite);
 await seedDatabase(db);

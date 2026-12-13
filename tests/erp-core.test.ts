@@ -39,8 +39,13 @@ beforeAll(async () => {
   const SQL = await initSqlJs();
   sqlite = new SQL.Database();
   sqlite.run('PRAGMA foreign_keys = ON;');
-  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'migrations/0001_initial_schema.sql'), 'utf-8');
-  sqlite.exec(schemaSql);
+  for (const f of fs.readdirSync(path.resolve(process.cwd(), 'migrations')).filter((f) => f.endsWith('.sql')).sort()) {
+    const sql = fs.readFileSync(path.resolve(process.cwd(), 'migrations', f), 'utf-8');
+    if (f.startsWith('0001')) sqlite.exec(sql);
+    else for (const stmt of sql.split(';').map((x) => x.replace(/--.*$/gm, '').trim()).filter(Boolean)) {
+      try { sqlite.exec(stmt); } catch { /* already applied */ }
+    }
+  }
 
   db = createSqlJsD1Adapter(sqlite);
   await seedDatabase(db);
@@ -59,8 +64,8 @@ beforeAll(async () => {
 describe('1. Authentication, 4-Digit PIN & Rate Limiting', () => {
   it('logs in Super Admin with email & password and Cashier with 4-digit PIN', async () => {
     const adminRes = await api('POST', '/api/auth/login', {
-      email: 'nishanhansana@gmail.com',
-      password: 'Admin@2026',
+      username: 'Admin',
+      password: 'Admin2026',
     });
     expect(adminRes.status).toBe(200);
     expect(adminRes.data.token).toBeTruthy();
