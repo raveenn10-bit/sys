@@ -27,6 +27,15 @@ export function createApp() {
     c.header('Cache-Control', 'no-store');
   });
 
+  // Never leak a stack trace or a bare "Internal Server Error": the till always gets a readable JSON message
+  app.onError((err, c) => {
+    const msg = String(err instanceof Error ? err.message : err).toUpperCase();
+    if (msg.includes('UNIQUE CONSTRAINT')) return c.json({ error: 'A record with the same code or number already exists' }, 409);
+    if (msg.includes('FOREIGN KEY CONSTRAINT')) return c.json({ error: 'A linked record was not found' }, 400);
+    console.error(c.req.method, c.req.path, err);
+    return c.json({ error: 'Something went wrong on the server. Nothing was saved. Please try again.' }, 500);
+  });
+
   // Health & automatic first-boot demo seed check for development/staging
   app.get('/api/health', async (c) => {
     await seedDatabase(c.env.DB);
@@ -66,7 +75,7 @@ export function createApp() {
        FROM products p
        LEFT JOIN brands b ON b.id = p.brand_id
        LEFT JOIN categories cat ON cat.id = p.category_id
-       WHERE p.is_active = 1 AND p.publish_to_web = 1`
+       WHERE p.is_active = 1 AND p.publish_to_web = 1 AND p.needs_verification = 0`
     ).all();
     return c.json({ products: products.results });
   });

@@ -1,12 +1,38 @@
-import { Hono } from 'hono';
+import { Hono, type Context, type Next } from 'hono';
 import { z } from 'zod';
-import type { AppEnv, HonoVariables } from '../types';
-import { hashSecret, recordAuditLog, requireAuth, requirePermission } from '../middleware/auth';
+import type { AppEnv, AuthUser, D1DatabaseLike, HonoVariables } from '../types';
+import { assertBranchAccess, hashSecret, recordAuditLog, requireAuth, requirePermission } from '../middleware/auth';
 import { generateId } from '../services/money';
 import { removedTag } from '../services/crud';
 
 export const teamRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 teamRoutes.use('*', requireAuth);
+
+/**
+ * Staff with team permissions may only manage people below the owner level and inside their own branches.
+ * Without this a branch admin could create a Super Admin, or reset the owner's password.
+ */
+async function teamGuard(db: D1DatabaseLike, actor: AuthUser, t: { userId?: string; roleId?: string; branchIds?: string[] }): Promise<string | null> {
+  if (t.roleId) {
+    const role = await db.prepare(`SELECT can_access_all_branches, slug FROM roles WHERE id = ? AND business_id = ?`).bind(t.roleId, actor.business_id).first<{ can_access_all_branches: number; slug: string }>();
+    if (!role) return 'Role not found';
+    if (actor.role_slug !== 'super_admin' && (role.slug === 'super_admin' || Number(role.can_access_all_branches) === 1)) return 'Only the Super Admin can give this role';
+  }
+  if (actor.role_slug === 'super_admin') return null;
+  for (const b of t.branchIds ?? []) if (!assertBranchAccess(actor, b).ok) return 'You can only assign your own branches';
+  if (t.userId && t.userId !== actor.id) {
+    const target = await db.prepare(`SELECT r.slug, r.can_access_all_branches AS all_b FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.business_id = ?`).bind(t.userId, actor.business_id).first<{ slug: string; all_b: number }>();
+    if (!target) return 'Employee not found';
+    if (target.slug === 'super_admin' || Number(target.all_b) === 1) return 'Only the Super Admin can change this employee';
+    const theirs = await db.prepare(`SELECT branch_id FROM user_branches WHERE user_id = ?`).bind(t.userId).all<{ branch_id: string }>();
+    if (theirs.results.some((b) => !assertBranchAccess(actor, b.branch_id).ok)) return 'This employee belongs to another branch';
+  }
+  return null;
+}
+const superAdminOnly = async (c: Context<{ Bindings: AppEnv; Variables: HonoVariables }>, next: Next) => {
+  if (c.get('user').role_slug !== 'super_admin') return c.json({ error: 'Only the Super Admin can change roles' }, 403);
+  await next();
+};
 
 teamRoutes.get('/roles', requirePermission('team', 'view'), async (c) => {
   const user = c.get('user');
@@ -21,7 +47,7 @@ teamRoutes.get('/roles', requirePermission('team', 'view'), async (c) => {
   });
 });
 
-teamRoutes.post('/roles', requirePermission('team', 'create'), async (c) => {
+teamRoutes.post('/roles', superAdminOnly, requirePermission('team', 'create'), async (c) => {
   const user = c.get('user');
   const parsed = z
     .object({
@@ -117,6 +143,10 @@ teamRoutes.post('/users', requirePermission('team', 'create'), async (c) => {
   if (!parsed.success) return c.json({ error: 'Invalid employee payload', details: parsed.error.flatten() }, 400);
 
   const d = parsed.data;
+  const denied = await teamGuard(c.env.DB, user, { roleId: d.role_id, branchIds: d.branch_ids });
+  if (denied) return c.json({ error: denied }, 403);
+  const dupEmail = await c.env.DB.prepare(`SELECT id FROM users WHERE LOWER(email) = LOWER(?)`).bind(d.email).first();
+  if (dupEmail) return c.json({ error: 'Email already used by another employee' }, 409);
   const id = generateId('usr');
   const passwordHash = await hashSecret(d.password, 10_000);
   const pinHash = d.pin ? await hashSecret(d.pin, 10_000) : null;
@@ -162,6 +192,8 @@ teamRoutes.patch('/users/:id', requirePermission('team', 'edit'), async (c) => {
   if (!parsed.success) return c.json({ error: 'Invalid user update' }, 400);
 
   const d = parsed.data;
+  const denied = await teamGuard(c.env.DB, user, { userId: targetId, roleId: d.role_id, branchIds: d.branch_ids });
+  if (denied) return c.json({ error: denied }, 403);
   if (targetId === user.id && (d.is_active === false || (d.role_id && d.role_id !== user.role_id))) {
     return c.json({ error: 'You cannot deactivate yourself or change your own role' }, 400);
   }
@@ -207,6 +239,14 @@ teamRoutes.patch('/users/:id', requirePermission('team', 'edit'), async (c) => {
     }
   }
 
+  if (d.branch_ids?.length) {
+    await c.env.DB.prepare(`UPDATE users SET default_branch_id = ? WHERE id = ? AND default_branch_id NOT IN (SELECT value FROM json_each(?))`).bind(d.branch_ids[0], targetId, JSON.stringify(d.branch_ids)).run();
+  }
+  await recordAuditLog(c.env.DB, {
+    businessId: user.business_id, userId: user.id, action: 'UPDATE_USER', entityType: 'USER', entityId: targetId,
+    details: { fields: Object.keys(d) },
+  });
+
   return c.json({ success: true });
 });
 
@@ -230,6 +270,8 @@ teamRoutes.delete('/users/:id', requirePermission('team', 'delete'), async (c) =
   const user = c.get('user');
   const targetId = c.req.param('id') ?? '';
   if (targetId === user.id) return c.json({ error: 'You cannot remove your own account' }, 400);
+  const denied = await teamGuard(c.env.DB, user, { userId: targetId });
+  if (denied) return c.json({ error: denied }, denied === 'Employee not found' ? 404 : 403);
   const target = await c.env.DB.prepare(
     `SELECT u.full_name, r.slug FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.business_id = ? AND u.email NOT LIKE '%@removed.local'`
   )
@@ -256,7 +298,7 @@ teamRoutes.delete('/users/:id', requirePermission('team', 'delete'), async (c) =
   return c.json({ success: true });
 });
 
-teamRoutes.patch('/roles/:id', requirePermission('team', 'edit'), async (c) => {
+teamRoutes.patch('/roles/:id', superAdminOnly, requirePermission('team', 'edit'), async (c) => {
   const user = c.get('user');
   const roleId = c.req.param('id') ?? '';
   const parsed = z
@@ -293,7 +335,7 @@ teamRoutes.patch('/roles/:id', requirePermission('team', 'edit'), async (c) => {
   return c.json({ success: true });
 });
 
-teamRoutes.delete('/roles/:id', requirePermission('team', 'delete'), async (c) => {
+teamRoutes.delete('/roles/:id', superAdminOnly, requirePermission('team', 'delete'), async (c) => {
   const user = c.get('user');
   const roleId = c.req.param('id') ?? '';
   const role = await c.env.DB.prepare(`SELECT slug, name FROM roles WHERE id = ? AND business_id = ?`).bind(roleId, user.business_id).first<{ slug: string; name: string }>();

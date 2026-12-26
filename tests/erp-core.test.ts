@@ -475,7 +475,7 @@ describe('13. Full admin CRUD — edit & remove everything', () => {
 
   it('edits and removes customers and suppliers', async () => {
     const cust = await api('GET', '/api/customers', undefined, adminToken);
-    const c0 = (cust.data.customers as Record<string, unknown>[])[0];
+    const c0 = (cust.data.customers as Record<string, unknown>[]).find((c) => Number(c.outstanding_balance_cents) === 0 && c.id !== 'cust_walkin') ?? (await api('POST', '/api/customers', { name: 'Temp Customer', phone: '0700000001' }, adminToken)).data.customer as Record<string, unknown>;
     expect((await api('PATCH', `/api/customers/${c0.id}`, { name: 'Renamed Customer', credit_limit_cents: 500000 }, adminToken)).status).toBe(200);
     expect((await api('DELETE', `/api/customers/${c0.id}`, undefined, adminToken)).status).toBe(200);
     const cust2 = await api('GET', '/api/customers', undefined, adminToken);

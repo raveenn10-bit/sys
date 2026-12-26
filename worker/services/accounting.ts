@@ -1,4 +1,4 @@
-import type { D1DatabaseLike } from '../types';
+import type { D1DatabaseLike, D1PreparedStatementLike } from '../types';
 import { generateId } from './money';
 
 export type FinancialTxnType =
@@ -25,57 +25,50 @@ export type FinancialTxnType =
  * - SUPPLIER_PAYMENT decreases cash/bank without creating OPERATING_EXPENSE (inventory cost hits COGS when sold).
  * - Stock transfers NEVER post SALE_REVENUE or OPERATING_EXPENSE.
  */
-export async function postFinancialTransaction(
-  db: D1DatabaseLike,
-  params: {
-    businessId: string;
-    branchId: string;
-    financialAccountId?: string | null;
-    txnType: FinancialTxnType;
-    direction: 'INFLOW' | 'OUTFLOW' | 'MEMO';
-    amountCents: number;
-    referenceType?: string | null;
-    referenceId?: string | null;
-    description: string;
-    userId?: string | null;
-    txnDate?: string;
-  }
-): Promise<string> {
-  if (params.amountCents === 0) return '';
-  const id = generateId('ftx');
+export interface FinancialTxnInput {
+  businessId: string;
+  branchId: string;
+  financialAccountId?: string | null;
+  txnType: FinancialTxnType;
+  direction: 'INFLOW' | 'OUTFLOW' | 'MEMO';
+  amountCents: number;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  description: string;
+  userId?: string | null;
+  txnDate?: string;
+}
 
-  await db
-    .prepare(
-      `INSERT INTO financial_transactions (
-        id, business_id, branch_id, financial_account_id, txn_type, direction,
-        amount_cents, reference_type, reference_id, description, txn_date, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?)`
-    )
-    .bind(
-      id,
-      params.businessId,
-      params.branchId,
-      params.financialAccountId ?? null,
-      params.txnType,
-      params.direction,
-      params.amountCents,
-      params.referenceType ?? null,
-      params.referenceId ?? null,
-      params.description,
-      params.txnDate ?? null,
-      params.userId ?? null
-    )
-    .run();
-
+export function financialTxnStatements(db: D1DatabaseLike, params: FinancialTxnInput): D1PreparedStatementLike[] {
+  if (params.amountCents === 0) return [];
+  const out = [
+    db
+      .prepare(
+        `INSERT INTO financial_transactions (
+          id, business_id, branch_id, financial_account_id, txn_type, direction,
+          amount_cents, reference_type, reference_id, description, txn_date, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?)`
+      )
+      .bind(
+        generateId('ftx'), params.businessId, params.branchId, params.financialAccountId ?? null, params.txnType, params.direction,
+        params.amountCents, params.referenceType ?? null, params.referenceId ?? null, params.description, params.txnDate ?? null, params.userId ?? null
+      ),
+  ];
   if (params.financialAccountId && params.direction !== 'MEMO') {
-    const delta = params.direction === 'INFLOW' ? params.amountCents : -params.amountCents;
-    await db
-      .prepare(`UPDATE financial_accounts SET current_balance_cents = current_balance_cents + ? WHERE id = ?`)
-      .bind(delta, params.financialAccountId)
-      .run();
+    out.push(accountDeltaStatement(db, params.financialAccountId, params.direction === 'INFLOW' ? params.amountCents : -params.amountCents));
   }
+  return out;
+}
 
-  return id;
+export function accountDeltaStatement(db: D1DatabaseLike, accountId: string, delta: number): D1PreparedStatementLike {
+  return db.prepare(`UPDATE financial_accounts SET current_balance_cents = current_balance_cents + ? WHERE id = ?`).bind(delta, accountId);
+}
+
+/** Cash that enters/leaves the drawer while this user has a shift open changes the expected closing cash. */
+export function shiftCashStatement(db: D1DatabaseLike, userId: string, branchId: string, delta: number): D1PreparedStatementLike {
+  return db
+    .prepare(`UPDATE cashier_shifts SET expected_cash_cents = expected_cash_cents + ? WHERE user_id = ? AND branch_id = ? AND status = 'OPEN'`)
+    .bind(delta, userId, branchId);
 }
 
 export async function getDefaultBranchCashAccount(

@@ -1,4 +1,4 @@
-import type { D1DatabaseLike } from '../types';
+import type { D1DatabaseLike, D1PreparedStatementLike } from '../types';
 import { addMonthsIso, generateId, nowIso } from './money';
 
 export interface LoyaltyConfig {
@@ -104,203 +104,125 @@ export async function processLoyaltyExpiry(
   return { expiredCount: rows.results.length, expiredPoints };
 }
 
-export async function earnLoyaltyPoints(
+const JX = (k: string) => `json_extract(j.value,'$.${k}')`;
+
+/** Statements that credit earned points; commit in the same batch as the invoice. */
+export async function planEarn(
   db: D1DatabaseLike,
-  params: {
-    businessId: string;
-    branchId: string;
-    phone: string;
-    customerId?: string | null;
-    invoiceId: string;
-    eligibleAmountCents: number;
-    userId: string;
-  }
-): Promise<number> {
-  const cfg = await getLoyaltyConfig(db, params.businessId);
-  if (!cfg.enabled || params.eligibleAmountCents <= 0 || cfg.earnCentsPerPoint <= 0) return 0;
-
+  cfg: LoyaltyConfig,
+  params: { businessId: string; branchId: string; phone: string; customerId?: string | null; invoiceId: string; eligibleAmountCents: number; userId: string }
+): Promise<{ points: number; statements: D1PreparedStatementLike[] }> {
+  if (!cfg.enabled || params.eligibleAmountCents <= 0 || cfg.earnCentsPerPoint <= 0) return { points: 0, statements: [] };
   const points = Math.floor(params.eligibleAmountCents / cfg.earnCentsPerPoint);
-  if (points <= 0) return 0;
-
+  if (points <= 0) return { points: 0, statements: [] };
   const acct = await findOrCreateLoyaltyAccount(db, params.businessId, params.phone, params.customerId);
-  const expiresAt = addMonthsIso(cfg.expiryMonths);
-
-  await db
-    .prepare(
-      `UPDATE loyalty_accounts
-       SET points_balance = points_balance + ?,
-           lifetime_earned = lifetime_earned + ?,
-           updated_at = datetime('now')
-       WHERE id = ?`
-    )
-    .bind(points, points, acct.id)
-    .run();
-
-  await db
-    .prepare(
-      `INSERT INTO loyalty_transactions (
-        id, loyalty_account_id, branch_id, invoice_id, txn_type,
-        points_delta, remaining_points, lkr_value_cents, expires_at, idempotency_key, notes, created_by
-      ) VALUES (?, ?, ?, ?, 'EARN', ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      generateId('ltx'),
-      acct.id,
-      params.branchId,
-      params.invoiceId,
-      points,
-      points,
-      points * cfg.redeemCentsPerPoint,
-      expiresAt,
-      `earn_${params.invoiceId}`,
-      `Points earned on invoice ${params.invoiceId}`,
-      params.userId
-    )
-    .run();
-
-  return points;
+  return {
+    points,
+    statements: [
+      db
+        .prepare(`UPDATE loyalty_accounts SET points_balance = points_balance + ?1, lifetime_earned = lifetime_earned + ?1, updated_at = datetime('now') WHERE id = ?2`)
+        .bind(points, acct.id),
+      db
+        .prepare(
+          `INSERT INTO loyalty_transactions (id, loyalty_account_id, branch_id, invoice_id, txn_type, points_delta, remaining_points, lkr_value_cents, expires_at, idempotency_key, notes, created_by)
+           VALUES (?, ?, ?, ?, 'EARN', ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          generateId('ltx'), acct.id, params.branchId, params.invoiceId, points, points, points * cfg.redeemCentsPerPoint, addMonthsIso(cfg.expiryMonths),
+          `earn_${params.invoiceId}`, `Points earned on invoice ${params.invoiceId}`, params.userId
+        ),
+    ],
+  };
 }
 
-/**
- * Redeems loyalty points atomically with conditional balance guard & idempotency key to prevent double redemption.
- */
-export async function redeemLoyaltyPoints(
+/** Statements that spend points. CHECK (points_balance >= 0) aborts the whole bill if the points were spent elsewhere. */
+export async function planRedeem(
   db: D1DatabaseLike,
-  params: {
-    businessId: string;
-    branchId: string;
-    phone: string;
-    invoiceId: string;
-    pointsToRedeem: number;
-    userId: string;
-  }
-): Promise<{ redeemedPoints: number; discountCents: number }> {
-  const cfg = await getLoyaltyConfig(db, params.businessId);
+  cfg: LoyaltyConfig,
+  params: { branchId: string; phone: string; invoiceId: string; pointsToRedeem: number; maxDiscountCents: number; userId: string }
+): Promise<{ points: number; discountCents: number; statements: D1PreparedStatementLike[] }> {
   if (!cfg.enabled) throw new Error('LOYALTY_DISABLED: Loyalty module is currently disabled');
-  if (params.pointsToRedeem <= 0) return { redeemedPoints: 0, discountCents: 0 };
-
-  const normalizedPhone = params.phone.replace(/\s+/g, '');
   const acct = await db
     .prepare(`SELECT id, points_balance FROM loyalty_accounts WHERE phone = ? AND is_active = 1`)
-    .bind(normalizedPhone)
+    .bind(params.phone.replace(/\s+/g, ''))
     .first<{ id: string; points_balance: number }>();
   if (!acct) throw new Error('LOYALTY_NOT_FOUND: Loyalty account not found for phone number');
-
-  // Expire stale points first
-  await processLoyaltyExpiry(db, acct.id);
-
-  // Atomic balance deduction guard
-  const upd = await db
-    .prepare(
-      `UPDATE loyalty_accounts
-       SET points_balance = points_balance - ?,
-           lifetime_redeemed = lifetime_redeemed + ?,
-           updated_at = datetime('now')
-       WHERE id = ? AND points_balance >= ?`
-    )
-    .bind(params.pointsToRedeem, params.pointsToRedeem, acct.id, params.pointsToRedeem)
-    .run();
-
-  if (upd.meta.changes === 0) {
+  const expired = await processLoyaltyExpiry(db, acct.id);
+  if (acct.points_balance - expired.expiredPoints < params.pointsToRedeem) {
     throw new Error('INSUFFICIENT_LOYALTY_POINTS: Customer does not have enough active loyalty points');
   }
+  // Never burn more points than the bill is worth
+  const points = Math.min(params.pointsToRedeem, Math.ceil(params.maxDiscountCents / cfg.redeemCentsPerPoint));
+  const discountCents = Math.min(params.maxDiscountCents, points * cfg.redeemCentsPerPoint);
+  if (points <= 0) return { points: 0, discountCents: 0, statements: [] };
 
-  // Consume FIFO remaining_points on EARN rows
-  let toConsume = params.pointsToRedeem;
-  const earnRows = await db
+  const earn = await db
     .prepare(
-      `SELECT id, remaining_points FROM loyalty_transactions
-       WHERE loyalty_account_id = ? AND txn_type = 'EARN' AND remaining_points > 0
+      `SELECT id, remaining_points FROM loyalty_transactions WHERE loyalty_account_id = ? AND txn_type = 'EARN' AND remaining_points > 0
        ORDER BY expires_at ASC, created_at ASC`
     )
     .bind(acct.id)
     .all<{ id: string; remaining_points: number }>();
-
-  for (const row of earnRows.results) {
-    if (toConsume <= 0) break;
-    const take = Math.min(toConsume, row.remaining_points);
-    await db
-      .prepare(`UPDATE loyalty_transactions SET remaining_points = remaining_points - ? WHERE id = ?`)
-      .bind(take, row.id)
-      .run();
-    toConsume -= take;
+  let left = points;
+  const takes: Array<{ id: string; q: number }> = [];
+  for (const r of earn.results) {
+    if (left <= 0) break;
+    const q = Math.min(left, r.remaining_points);
+    takes.push({ id: r.id, q });
+    left -= q;
   }
-
-  const discountCents = params.pointsToRedeem * cfg.redeemCentsPerPoint;
-  await db
-    .prepare(
-      `INSERT INTO loyalty_transactions (
-        id, loyalty_account_id, branch_id, invoice_id, txn_type,
-        points_delta, remaining_points, lkr_value_cents, idempotency_key, notes, created_by
-      ) VALUES (?, ?, ?, ?, 'REDEEM', ?, 0, ?, ?, ?, ?)`
-    )
-    .bind(
-      generateId('ltx'),
-      acct.id,
-      params.branchId,
-      params.invoiceId,
-      -params.pointsToRedeem,
-      discountCents,
-      `redeem_${params.invoiceId}`,
-      `Points redeemed on invoice ${params.invoiceId}`,
-      params.userId
-    )
-    .run();
-
-  return { redeemedPoints: params.pointsToRedeem, discountCents };
+  return {
+    points,
+    discountCents,
+    statements: [
+      db
+        .prepare(`UPDATE loyalty_accounts SET points_balance = points_balance - ?1, lifetime_redeemed = lifetime_redeemed + ?1, updated_at = datetime('now') WHERE id = ?2`)
+        .bind(points, acct.id),
+      db
+        .prepare(
+          `UPDATE loyalty_transactions SET remaining_points = MAX(0, remaining_points - (SELECT ${JX('q')} FROM json_each(?1) j WHERE ${JX('id')} = loyalty_transactions.id))
+           WHERE id IN (SELECT json_extract(value,'$.id') FROM json_each(?1))`
+        )
+        .bind(JSON.stringify(takes)),
+      db
+        .prepare(
+          `INSERT INTO loyalty_transactions (id, loyalty_account_id, branch_id, invoice_id, txn_type, points_delta, remaining_points, lkr_value_cents, idempotency_key, notes, created_by)
+           VALUES (?, ?, ?, ?, 'REDEEM', ?, 0, ?, ?, ?, ?)`
+        )
+        .bind(
+          generateId('ltx'), acct.id, params.branchId, params.invoiceId, -points, discountCents, `redeem_${params.invoiceId}`,
+          `Points redeemed on invoice ${params.invoiceId}`, params.userId
+        ),
+    ],
+  };
 }
 
-export async function reverseLoyaltyPointsForReturn(
+/** Takes back the points a returned sale had earned. */
+export async function planReturnReversal(
   db: D1DatabaseLike,
-  params: {
-    businessId: string;
-    branchId: string;
-    invoiceId: string;
-    returnId: string;
-    refundRatio: number; // 0..1
-    userId: string;
-  }
-): Promise<number> {
-  const earnRow = await db
-    .prepare(
-      `SELECT id, loyalty_account_id, points_delta FROM loyalty_transactions
-       WHERE invoice_id = ? AND txn_type = 'EARN' LIMIT 1`
-    )
+  params: { branchId: string; invoiceId: string; returnId: string; refundRatio: number; userId: string }
+): Promise<{ points: number; statements: D1PreparedStatementLike[] }> {
+  const earn = await db
+    .prepare(`SELECT id, loyalty_account_id, points_delta FROM loyalty_transactions WHERE invoice_id = ? AND txn_type = 'EARN' LIMIT 1`)
     .bind(params.invoiceId)
     .first<{ id: string; loyalty_account_id: string; points_delta: number }>();
-
-  if (!earnRow || earnRow.points_delta <= 0) return 0;
-  const pointsToReverse = Math.min(earnRow.points_delta, Math.round(earnRow.points_delta * params.refundRatio));
-  if (pointsToReverse <= 0) return 0;
-
-  await db
-    .prepare(
-      `UPDATE loyalty_accounts
-       SET points_balance = MAX(0, points_balance - ?),
-           updated_at = datetime('now')
-       WHERE id = ?`
-    )
-    .bind(pointsToReverse, earnRow.loyalty_account_id)
-    .run();
-
-  await db
-    .prepare(
-      `INSERT INTO loyalty_transactions (
-        id, loyalty_account_id, branch_id, invoice_id, txn_type,
-        points_delta, remaining_points, lkr_value_cents, idempotency_key, notes, created_by
-      ) VALUES (?, ?, ?, ?, 'RETURN_REVERSAL', ?, 0, 0, ?, ?, ?)`
-    )
-    .bind(
-      generateId('ltx'),
-      earnRow.loyalty_account_id,
-      params.branchId,
-      params.invoiceId,
-      -pointsToReverse,
-      `return_rev_${params.returnId}`,
-      `Loyalty point reversal for sales return ${params.returnId}`,
-      params.userId
-    )
-    .run();
-
-  return pointsToReverse;
+  if (!earn) return { points: 0, statements: [] };
+  const points = Math.min(earn.points_delta, Math.round(earn.points_delta * params.refundRatio));
+  if (points <= 0) return { points: 0, statements: [] };
+  return {
+    points,
+    statements: [
+      db.prepare(`UPDATE loyalty_accounts SET points_balance = MAX(0, points_balance - ?), updated_at = datetime('now') WHERE id = ?`).bind(points, earn.loyalty_account_id),
+      db.prepare(`UPDATE loyalty_transactions SET remaining_points = MAX(0, remaining_points - ?) WHERE id = ?`).bind(points, earn.id),
+      db
+        .prepare(
+          `INSERT INTO loyalty_transactions (id, loyalty_account_id, branch_id, invoice_id, txn_type, points_delta, remaining_points, lkr_value_cents, idempotency_key, notes, created_by)
+           VALUES (?, ?, ?, ?, 'RETURN_REVERSAL', ?, 0, 0, ?, ?, ?)`
+        )
+        .bind(
+          generateId('ltx'), earn.loyalty_account_id, params.branchId, params.invoiceId, -points, `return_rev_${params.returnId}`,
+          `Loyalty point reversal for sales return ${params.returnId}`, params.userId
+        ),
+    ],
+  };
 }

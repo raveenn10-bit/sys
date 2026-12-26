@@ -78,7 +78,9 @@ reportRoutes.get('/sales', requirePermission('reports', 'view'), async (c) => {
     db
       .prepare(
         `SELECT ii.product_id, MAX(ii.product_name_snapshot) AS name, SUM(ii.base_qty_milli - ii.returned_base_qty_milli) AS qty_milli,
-                MAX(u.code) AS unit, SUM(ii.line_total_cents) AS sales_cents, SUM(ii.line_total_cents - ii.cogs_cents) AS profit_cents
+                MAX(u.code) AS unit,
+                SUM(ROUND(1.0 * ii.line_total_cents * (ii.base_qty_milli - ii.returned_base_qty_milli) / ii.base_qty_milli)) AS sales_cents,
+                SUM(ROUND(1.0 * (ii.line_total_cents - ii.cogs_cents) * (ii.base_qty_milli - ii.returned_base_qty_milli) / ii.base_qty_milli)) AS profit_cents
          FROM invoice_items ii JOIN sales_invoices si ON si.id = ii.invoice_id
          JOIN products p ON p.id = ii.product_id LEFT JOIN units u ON u.id = p.base_unit_id
          WHERE si.branch_id IN (${ph}) AND ${ACTIVE} AND ${inRange}

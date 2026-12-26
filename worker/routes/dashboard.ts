@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv, HonoVariables } from '../types';
-import { requireAuth, resolveScopedBranchIds } from '../middleware/auth';
+import { requireAuth, requirePermission, resolveScopedBranchIds } from '../middleware/auth';
+import { lkDay, todayColombo } from '../services/money';
 
 export const dashboardRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 dashboardRoutes.use('*', requireAuth);
@@ -41,7 +42,7 @@ export function resolveDateRange(range: string, customFrom?: string, customTo?: 
   }
 }
 
-dashboardRoutes.get('/executive', async (c) => {
+dashboardRoutes.get('/executive', requirePermission('dashboard', 'view'), async (c) => {
   const user = c.get('user');
   const scoped = await resolveScopedBranchIds(c.env.DB, user, c.req.query('branch_id'));
   if (!scoped.ok) return c.json({ error: scoped.message }, scoped.status);
@@ -52,6 +53,14 @@ dashboardRoutes.get('/executive', async (c) => {
   const ph = branchIds.map(() => '?').join(',');
   const range = c.req.query('range') || 'all';
   const { from, to } = resolveDateRange(range, c.req.query('from'), c.req.query('to'));
+
+  const today = todayColombo();
+  // Sales minus returns, each on its own Sri Lanka day: the same rule the reports and the P&L use
+  const NET = `(
+    SELECT branch_id, ${lkDay('created_at')} AS day, total_cents AS rev, cogs_cents AS cogs, 1 AS n FROM sales_invoices WHERE status <> 'VOIDED'
+    UNION ALL
+    SELECT branch_id, ${lkDay('created_at')}, -total_refund_cents, -cogs_reversed_cents, 0 FROM sales_returns
+  )`;
 
   const [
     salesAgg,
@@ -73,22 +82,17 @@ dashboardRoutes.get('/executive', async (c) => {
     recentActivities,
   ] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT COALESCE(SUM(total_cents), 0) AS revenue_cents,
-              COALESCE(SUM(cogs_cents), 0) AS cogs_cents,
-              COALESCE(SUM(gross_profit_cents), 0) AS gross_profit_cents,
-              COUNT(*) AS invoice_count
-       FROM sales_invoices
-       WHERE branch_id IN (${ph}) AND status <> 'VOIDED' AND date(created_at) BETWEEN date(?) AND date(?)`
+      `SELECT COALESCE(SUM(rev), 0) AS revenue_cents, COALESCE(SUM(cogs), 0) AS cogs_cents,
+              COALESCE(SUM(rev - cogs), 0) AS gross_profit_cents, COALESCE(SUM(n), 0) AS invoice_count
+       FROM ${NET} WHERE branch_id IN (${ph}) AND day BETWEEN date(?) AND date(?)`
     )
       .bind(...branchIds, from, to)
       .first<Record<string, number>>(),
 
     c.env.DB.prepare(
-      `SELECT COALESCE(SUM(total_cents), 0) AS today_cents
-       FROM sales_invoices
-       WHERE branch_id IN (${ph}) AND status <> 'VOIDED' AND date(created_at) = date('now')`
+      `SELECT COALESCE(SUM(rev), 0) AS today_cents FROM ${NET} WHERE branch_id IN (${ph}) AND day = ?`
     )
-      .bind(...branchIds)
+      .bind(...branchIds, today)
       .first<{ today_cents: number }>(),
 
     c.env.DB.prepare(
@@ -140,8 +144,8 @@ dashboardRoutes.get('/executive', async (c) => {
        JOIN products p ON p.id = bi.product_id
        JOIN branches b ON b.id = bi.branch_id
        JOIN units u ON u.id = p.base_unit_id
-       WHERE bi.branch_id IN (${ph}) AND bi.on_hand_milli <= p.reorder_level_milli
-       ORDER BY bi.on_hand_milli ASC LIMIT 12`
+       WHERE bi.branch_id IN (${ph}) AND p.is_active = 1 AND bi.on_hand_milli <= p.reorder_level_milli
+       ORDER BY bi.on_hand_milli ASC LIMIT 200`
     )
       .bind(...branchIds)
       .all(),
@@ -156,18 +160,18 @@ dashboardRoutes.get('/executive', async (c) => {
 
     c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM sales_invoices
-       WHERE branch_id IN (${ph}) AND balance_due_cents > 0 AND due_date < date('now')`
+       WHERE branch_id IN (${ph}) AND balance_due_cents > 0 AND due_date < ?`
     )
-      .bind(...branchIds)
+      .bind(...branchIds, today)
       .first<{ cnt: number }>(),
 
     c.env.DB.prepare(
       `SELECT b.id, b.name, b.code,
-              COALESCE(SUM(si.total_cents), 0) AS revenue_cents,
-              COALESCE(SUM(si.gross_profit_cents), 0) AS gross_profit_cents,
-              COUNT(si.id) AS invoices
+              COALESCE(SUM(t.rev), 0) AS revenue_cents,
+              COALESCE(SUM(t.rev - t.cogs), 0) AS gross_profit_cents,
+              COALESCE(SUM(t.n), 0) AS invoices
        FROM branches b
-       LEFT JOIN sales_invoices si ON si.branch_id = b.id AND si.status <> 'VOIDED' AND date(si.created_at) BETWEEN date(?) AND date(?)
+       LEFT JOIN ${NET} t ON t.branch_id = b.id AND t.day BETWEEN date(?) AND date(?)
        WHERE b.id IN (${ph})
        GROUP BY b.id ORDER BY revenue_cents DESC`
     )
@@ -177,31 +181,28 @@ dashboardRoutes.get('/executive', async (c) => {
     c.env.DB.prepare(
       `SELECT payment_method AS method, COALESCE(SUM(amount_cents), 0) AS amount_cents, COUNT(*) AS count
        FROM invoice_payments
-       WHERE branch_id IN (${ph}) AND date(created_at) BETWEEN date(?) AND date(?)
+       WHERE branch_id IN (${ph}) AND ${lkDay('created_at')} BETWEEN date(?) AND date(?)
        GROUP BY payment_method`
     )
       .bind(...branchIds, from, to)
       .all(),
 
     c.env.DB.prepare(
-      `SELECT date(created_at) AS day,
-              COALESCE(SUM(total_cents), 0) AS revenue_cents,
-              COALESCE(SUM(gross_profit_cents), 0) AS profit_cents,
-              COUNT(*) AS invoices
-       FROM sales_invoices
-       WHERE branch_id IN (${ph}) AND status <> 'VOIDED' AND date(created_at) BETWEEN date(?) AND date(?)
-       GROUP BY date(created_at) ORDER BY day ASC LIMIT 31`
+      `SELECT * FROM (
+         SELECT day, SUM(rev) AS revenue_cents, SUM(rev - cogs) AS profit_cents, SUM(n) AS invoices
+         FROM ${NET} WHERE branch_id IN (${ph}) AND day BETWEEN date(?) AND date(?) GROUP BY day ORDER BY day DESC LIMIT 92
+       ) ORDER BY day ASC`
     )
       .bind(...branchIds, from, to)
       .all<Record<string, unknown>>(),
 
     c.env.DB.prepare(
       `SELECT ii.product_id, ii.product_name_snapshot AS name,
-              COALESCE(SUM(ii.line_total_cents), 0) AS revenue_cents,
-              COALESCE(SUM(ii.base_qty_milli), 0) AS qty_milli
+              COALESCE(SUM(ROUND(1.0 * ii.line_total_cents * (ii.base_qty_milli - ii.returned_base_qty_milli) / ii.base_qty_milli)), 0) AS revenue_cents,
+              COALESCE(SUM(ii.base_qty_milli - ii.returned_base_qty_milli), 0) AS qty_milli
        FROM invoice_items ii
        JOIN sales_invoices si ON si.id = ii.invoice_id
-       WHERE si.branch_id IN (${ph}) AND si.status <> 'VOIDED' AND date(si.created_at) BETWEEN date(?) AND date(?)
+       WHERE si.branch_id IN (${ph}) AND si.status <> 'VOIDED' AND ${lkDay('si.created_at')} BETWEEN date(?) AND date(?)
        GROUP BY ii.product_id ORDER BY revenue_cents DESC LIMIT 6`
     )
       .bind(...branchIds, from, to)
@@ -224,10 +225,10 @@ dashboardRoutes.get('/executive', async (c) => {
        FROM audit_logs a
        LEFT JOIN users u ON u.id = a.user_id
        LEFT JOIN branches b ON b.id = a.branch_id
-       WHERE a.business_id = ?
+       WHERE a.business_id = ? AND (? = 1 OR a.branch_id IN (${ph}))
        ORDER BY a.created_at DESC LIMIT 10`
     )
-      .bind(user.business_id)
+      .bind(user.business_id, user.can_access_all_branches ? 1 : 0, ...branchIds)
       .all(),
   ]);
 
@@ -268,7 +269,7 @@ dashboardRoutes.get('/executive', async (c) => {
       top_products: topProducts.results,
       top_customers: topCustomers.results,
     },
-    low_stock_items: lowStock.results,
+    low_stock_items: lowStock.results.slice(0, 12),
     recent_activities: recentActivities.results,
   });
 });

@@ -3,12 +3,13 @@ import { z } from 'zod';
 import type { AppEnv, HonoVariables } from '../types';
 import {
   assertBranchAccess,
+  auditStatement,
   requireAuth,
   requirePermission,
   resolveScopedBranchIds,
 } from '../middleware/auth';
-import { postFinancialTransaction } from '../services/accounting';
-import { generateId, todayColombo } from '../services/money';
+import { financialTxnStatements, getDefaultBranchCashAccount } from '../services/accounting';
+import { generateId, lkDay, todayColombo } from '../services/money';
 
 export const accountingRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 accountingRoutes.use('*', requireAuth);
@@ -28,7 +29,7 @@ accountingRoutes.get('/summary', requirePermission('accounting', 'view'), async 
   const ledgerAgg = await c.env.DB.prepare(
     `SELECT txn_type, COALESCE(SUM(amount_cents), 0) AS total_cents
      FROM financial_transactions
-     WHERE branch_id IN (${ph}) AND date(txn_date) BETWEEN date(?) AND date(?)
+     WHERE branch_id IN (${ph}) AND ${lkDay('txn_date')} BETWEEN date(?) AND date(?)
      GROUP BY txn_type`
   )
     .bind(...scoped.branchIds, fromDate, toDate)
@@ -119,7 +120,7 @@ accountingRoutes.post('/expenses', requirePermission('accounting', 'create'), as
       financial_account_id: z.string().optional().nullable(),
       title: z.string().min(2),
       amount_cents: z.number().int().positive(),
-      expense_date: z.string().optional(),
+      expense_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       payment_method: z.enum(['CASH', 'BANK_TRANSFER', 'CARD', 'CHEQUE']).default('CASH'),
       notes: z.string().optional(),
     })
@@ -130,28 +131,33 @@ accountingRoutes.post('/expenses', requirePermission('accounting', 'create'), as
   const check = assertBranchAccess(user, d.branch_id);
   if (!check.ok) return c.json({ error: check.message }, 403);
 
+  const db = c.env.DB;
   const id = generateId('exp');
   const expDate = d.expense_date || todayColombo();
+  const cat = await db.prepare(`SELECT id FROM expense_categories WHERE id = ? AND business_id = ?`).bind(d.category_id, user.business_id).first();
+  if (!cat) return c.json({ error: 'Unknown expense category' }, 400);
+  let accId = d.financial_account_id ?? null;
+  if (accId) {
+    const acc = await db.prepare(`SELECT id FROM financial_accounts WHERE id = ? AND business_id = ? AND (branch_id IS NULL OR branch_id = ?)`).bind(accId, user.business_id, d.branch_id).first();
+    if (!acc) return c.json({ error: 'That account does not belong to this branch' }, 400);
+  } else if (d.payment_method !== 'CHEQUE') {
+    accId = await getDefaultBranchCashAccount(db, d.branch_id, d.payment_method === 'CASH' ? 'CASH' : 'BANK');
+  }
 
-  await c.env.DB.prepare(
-    `INSERT INTO expenses (id, branch_id, category_id, financial_account_id, title, amount_cents, expense_date, payment_method, notes, recorded_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(id, d.branch_id, d.category_id, d.financial_account_id ?? null, d.title, d.amount_cents, expDate, d.payment_method, d.notes ?? null, user.id)
-    .run();
-
-  await postFinancialTransaction(c.env.DB, {
-    businessId: user.business_id,
-    branchId: d.branch_id,
-    financialAccountId: d.financial_account_id ?? null,
-    txnType: 'OPERATING_EXPENSE',
-    direction: 'OUTFLOW',
-    amountCents: d.amount_cents,
-    referenceType: 'EXPENSE',
-    referenceId: id,
-    description: d.title,
-    userId: user.id,
-  });
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO expenses (id, branch_id, category_id, financial_account_id, title, amount_cents, expense_date, payment_method, notes, recorded_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(id, d.branch_id, d.category_id, accId, d.title, d.amount_cents, expDate, d.payment_method, d.notes ?? null, user.id),
+    // Posted on the expense date, so the P&L and the sales report agree
+    ...financialTxnStatements(db, {
+      businessId: user.business_id, branchId: d.branch_id, financialAccountId: accId, txnType: 'OPERATING_EXPENSE', direction: 'OUTFLOW', amountCents: d.amount_cents,
+      referenceType: 'EXPENSE', referenceId: id, description: d.title, userId: user.id, txnDate: `${expDate} 06:30:00`,
+    }),
+    auditStatement(db, { businessId: user.business_id, branchId: d.branch_id, userId: user.id, action: 'CREATE_EXPENSE', entityType: 'EXPENSE', entityId: id, details: { title: d.title, amount_cents: d.amount_cents, date: expDate } }),
+  ]);
 
   return c.json({ id, title: d.title, amount_cents: d.amount_cents }, 201);
 });

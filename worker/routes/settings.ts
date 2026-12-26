@@ -115,40 +115,22 @@ settingsRoutes.patch('/', requirePermission('settings', 'edit'), async (c) => {
 
 // Cloud Backup Export (JSON snapshot of all business tables — excludes password hashes & session tokens)
 settingsRoutes.get('/backup', requirePermission('settings', 'export'), async (c) => {
-  const user = c.get('user');
-  const [business, branches, products, sellingUnits, inventory, batches, customers, suppliers, invoices, expenses, accounts, loyalty] =
-    await Promise.all([
-      c.env.DB.prepare(`SELECT * FROM businesses WHERE id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM branches WHERE business_id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM products WHERE business_id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM product_selling_units`).all(),
-      c.env.DB.prepare(`SELECT * FROM branch_inventory`).all(),
-      c.env.DB.prepare(`SELECT * FROM inventory_batches`).all(),
-      c.env.DB.prepare(`SELECT * FROM customers WHERE business_id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM suppliers WHERE business_id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM sales_invoices WHERE business_id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM expenses`).all(),
-      c.env.DB.prepare(`SELECT * FROM financial_accounts WHERE business_id = ?`).bind(user.business_id).all(),
-      c.env.DB.prepare(`SELECT * FROM loyalty_accounts WHERE business_id = ?`).bind(user.business_id).all(),
-    ]);
-
+  if (c.get('user').role_slug !== 'super_admin') return c.json({ error: 'Only the Super Admin can export a backup' }, 403);
+  // Every business table, so the file can rebuild the shop. Password/PIN hashes and sessions are left out.
+  const names = [
+    'businesses', 'branches', 'roles', 'user_branches', 'units', 'brands', 'categories', 'products', 'product_variants', 'product_selling_units', 'price_history',
+    'branch_inventory', 'inventory_batches', 'stock_movements', 'stock_counts', 'stock_count_items', 'stock_transfers', 'stock_transfer_items', 'customers', 'loyalty_accounts',
+    'loyalty_transactions', 'cashier_shifts', 'sales_invoices', 'invoice_items', 'invoice_payments', 'customer_payments', 'customer_payment_allocations', 'sales_returns',
+    'sales_return_items', 'suppliers', 'purchase_invoices', 'purchase_invoice_items', 'supplier_payments', 'financial_accounts', 'expense_categories', 'expenses', 'financial_transactions',
+  ];
+  const [users, ...tables] = await Promise.all([
+    c.env.DB.prepare(`SELECT id, business_id, role_id, full_name, email, username, phone, default_branch_id, is_active, created_at FROM users`).all(),
+    ...names.map((t) => c.env.DB.prepare(`SELECT * FROM ${t}`).all()),
+  ]);
   return c.json({
     exported_at: new Date().toISOString(),
-    schema_version: '0001',
-    data: {
-      business: business.results,
-      branches: branches.results,
-      products: products.results,
-      selling_units: sellingUnits.results,
-      branch_inventory: inventory.results,
-      inventory_batches: batches.results,
-      customers: customers.results,
-      suppliers: suppliers.results,
-      sales_invoices: invoices.results,
-      expenses: expenses.results,
-      financial_accounts: accounts.results,
-      loyalty_accounts: loyalty.results,
-    },
+    schema_version: '0003',
+    data: { users: users.results, ...Object.fromEntries(names.map((t, i) => [t, tables[i].results])) },
   });
 });
 

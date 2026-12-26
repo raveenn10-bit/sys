@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import type { AppEnv, HonoVariables } from '../types';
+import type { AppEnv, D1DatabaseLike, HonoVariables } from '../types';
 import { assertBranchAccess, recordAuditLog, requireAuth, requirePermission } from '../middleware/auth';
 import { generateId } from '../services/money';
 import { updateColumns, removedTag } from '../services/crud';
@@ -21,6 +21,12 @@ const createBranchSchema = z.object({
   manager_user_id: z.string().nullable().optional(),
   logo_url: z.string().nullable().optional(),
 });
+
+/** Invoice numbers are PREFIX-number and must be unique, so two branches (even a removed one) can never share a prefix. */
+async function prefixTaken(db: D1DatabaseLike, prefix: string | undefined, exceptId = ''): Promise<boolean> {
+  if (!prefix) return false;
+  return Boolean(await db.prepare(`SELECT id FROM branches WHERE UPPER(invoice_prefix) = UPPER(?) AND id <> ?`).bind(prefix, exceptId).first());
+}
 
 branchRoutes.get('/', async (c) => {
   const user = c.get('user');
@@ -43,7 +49,7 @@ branchRoutes.get('/', async (c) => {
   const res = await c.env.DB.prepare(query).bind(...params).all<Record<string, unknown>>();
 
   const sanitized = res.results.map((row) =>
-    user.can_view_cost_and_profit ? row : { ...row, stock_value_cents: undefined }
+    user.can_view_cost_and_profit ? row : { ...row, stock_value_cents: undefined, lifetime_sales_cents: undefined }
   );
   return c.json({ branches: sanitized });
 });
@@ -54,6 +60,7 @@ branchRoutes.post('/', requirePermission('branches', 'create'), async (c) => {
   if (!parsed.success) return c.json({ error: 'Invalid branch details', details: parsed.error.flatten() }, 400);
 
   const d = parsed.data;
+  if (await prefixTaken(c.env.DB, d.invoice_prefix)) return c.json({ error: 'Another branch already uses this invoice prefix' }, 409);
   const id = generateId('br');
   await c.env.DB.prepare(
     `INSERT INTO branches (
@@ -115,6 +122,7 @@ branchRoutes.patch('/:id', requirePermission('branches', 'edit'), async (c) => {
   if (!parsed.success) return c.json({ error: 'Invalid update payload' }, 400);
 
   const d = parsed.data;
+  if (await prefixTaken(c.env.DB, d.invoice_prefix, branchId)) return c.json({ error: 'Another branch already uses this invoice prefix' }, 409);
   // Never delete historical transactions when deactivating branches — soft toggle only
   await c.env.DB.prepare(
     `UPDATE branches SET

@@ -70,3 +70,14 @@ export function todayColombo(): string {
   const now = new Date(Date.now() + 5.5 * 3600_000);
   return now.toISOString().slice(0, 10);
 }
+
+/** Collision-safe document number, e.g. RET-261226-7K3QX (Sri Lanka date + random part). */
+export function docNumber(prefix: string): string {
+  const abc = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${todayColombo().slice(2).replace(/-/g, '')}-${Array.from(bytes, (b) => abc[b % abc.length]).join('')}`;
+}
+
+/** SQL: Sri Lanka calendar day of a UTC timestamp column. */
+export const lkDay = (col: string) => `date(${col}, '+5 hours', '+30 minutes')`;

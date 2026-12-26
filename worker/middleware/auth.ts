@@ -1,5 +1,5 @@
 import type { Context, Next } from 'hono';
-import type { AppEnv, AuthUser, D1DatabaseLike, HonoVariables, PermissionAction, PermissionsMap } from '../types';
+import type { AppEnv, AuthUser, D1DatabaseLike, D1PreparedStatementLike, HonoVariables, PermissionAction, PermissionsMap } from '../types';
 import { generateId, nowIso } from '../services/money';
 
 const encoder = new TextEncoder();
@@ -159,6 +159,13 @@ export function hasPermission(user: AuthUser, moduleName: string, action: Permis
   return allowed.includes(action);
 }
 
+export function requireAnyPermission(...pairs: Array<[string, PermissionAction]>) {
+  return async (c: Context<{ Bindings: AppEnv; Variables: HonoVariables }>, next: Next) => {
+    if (!pairs.some(([m, a]) => hasPermission(c.get('user'), m, a))) return c.json({ error: 'Forbidden: missing permission' }, 403);
+    await next();
+  };
+}
+
 export function requirePermission(moduleName: string, action: PermissionAction) {
   return async (c: Context<{ Bindings: AppEnv; Variables: HonoVariables }>, next: Next) => {
     const user = c.get('user');
@@ -222,34 +229,29 @@ export async function resolveScopedBranchIds(
   return { ok: true, branchIds: requestedIds };
 }
 
-export async function recordAuditLog(
-  db: D1DatabaseLike,
-  params: {
-    businessId: string;
-    branchId?: string | null;
-    userId?: string | null;
-    action: string;
-    entityType: string;
-    entityId?: string | null;
-    details?: Record<string, unknown>;
-    ipAddress?: string | null;
-  }
-): Promise<void> {
-  await db
+export interface AuditInput {
+  businessId: string;
+  branchId?: string | null;
+  userId?: string | null;
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  details?: Record<string, unknown>;
+  ipAddress?: string | null;
+}
+
+export function auditStatement(db: D1DatabaseLike, params: AuditInput): D1PreparedStatementLike {
+  return db
     .prepare(
       `INSERT INTO audit_logs (id, business_id, branch_id, user_id, action, entity_type, entity_id, details_json, ip_address)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
-      generateId('aud'),
-      params.businessId,
-      params.branchId ?? null,
-      params.userId ?? null,
-      params.action,
-      params.entityType,
-      params.entityId ?? null,
-      params.details ? JSON.stringify(params.details) : null,
-      params.ipAddress ?? null
-    )
-    .run();
+      generateId('aud'), params.businessId, params.branchId ?? null, params.userId ?? null, params.action, params.entityType,
+      params.entityId ?? null, params.details ? JSON.stringify(params.details) : null, params.ipAddress ?? null
+    );
+}
+
+export async function recordAuditLog(db: D1DatabaseLike, params: AuditInput): Promise<void> {
+  await auditStatement(db, params).run();
 }

@@ -4,6 +4,7 @@ import type { AppEnv, HonoVariables } from '../types';
 import {
   assertBranchAccess,
   createSession,
+  hasPermission,
   recordAuditLog,
   requireAuth,
   verifySecret,
@@ -158,7 +159,9 @@ authRoutes.post('/pin-login', async (c) => {
   const session = await createSession(
     c.env.DB,
     String(user.id),
-    branch_id ?? (user.default_branch_id ? String(user.default_branch_id) : null)
+    branch_id ?? (user.default_branch_id ? String(user.default_branch_id) : null),
+    c.req.header('CF-Connecting-IP') ?? 'local',
+    c.req.header('User-Agent') ?? 'unknown'
   );
 
   await recordAuditLog(c.env.DB, {
@@ -248,6 +251,27 @@ authRoutes.post('/shifts/open', requireAuth, async (c) => {
   return c.json({ shift }, 201);
 });
 
+// The signed-in user's open shift at a branch, and recent closings
+authRoutes.get('/shifts', requireAuth, async (c) => {
+  const user = c.get('user');
+  const branchId = c.req.query('branch_id') || '';
+  const check = assertBranchAccess(user, branchId);
+  if (!check.ok) return c.json({ error: check.message }, 403);
+  const seeAll = hasPermission(user, 'pos', 'approve');
+  const [open, recent] = await Promise.all([
+    c.env.DB.prepare(`SELECT * FROM cashier_shifts WHERE user_id = ? AND branch_id = ? AND status = 'OPEN' LIMIT 1`).bind(user.id, branchId).first(),
+    c.env.DB.prepare(
+      `SELECT s.*, u.full_name AS cashier_name,
+         (SELECT COUNT(*) FROM sales_invoices i WHERE i.shift_id = s.id) AS invoice_count,
+         (SELECT COALESCE(SUM(total_cents), 0) FROM sales_invoices i WHERE i.shift_id = s.id) AS sales_cents
+       FROM cashier_shifts s JOIN users u ON u.id = s.user_id WHERE s.branch_id = ? AND s.status = 'CLOSED' AND (? = 1 OR s.user_id = ?) ORDER BY s.closed_at DESC LIMIT 15`
+    )
+      .bind(branchId, seeAll ? 1 : 0, user.id)
+      .all(),
+  ]);
+  return c.json({ open_shift: open, recent: recent.results });
+});
+
 authRoutes.post('/shifts/:id/close', requireAuth, async (c) => {
   const user = c.get('user');
   const shiftId = c.req.param('id');
@@ -267,16 +291,23 @@ authRoutes.post('/shifts/:id/close', requireAuth, async (c) => {
   const check = assertBranchAccess(user, String(shift.branch_id));
   if (!check.ok) return c.json({ error: check.message }, 403);
 
+  if (shift.user_id !== user.id && !hasPermission(user, 'pos', 'approve')) return c.json({ error: 'Only the cashier or a manager can close this shift' }, 403);
+
   const expectedCash = Number(shift.expected_cash_cents || 0);
   const variance = body.data.counted_cash_cents - expectedCash;
 
-  await c.env.DB.prepare(
+  const upd = await c.env.DB.prepare(
     `UPDATE cashier_shifts
      SET status = 'CLOSED', closed_at = datetime('now'), counted_cash_cents = ?, variance_cents = ?, notes = COALESCE(?, notes)
-     WHERE id = ?`
+     WHERE id = ? AND status = 'OPEN' AND expected_cash_cents = ?`
   )
-    .bind(body.data.counted_cash_cents, variance, body.data.notes ?? null, shiftId)
+    .bind(body.data.counted_cash_cents, variance, body.data.notes ?? null, shiftId, expectedCash)
     .run();
+  if (upd.meta.changes === 0) return c.json({ error: 'A sale was added while closing. Please check and close again.' }, 409);
+  await recordAuditLog(c.env.DB, {
+    businessId: user.business_id, branchId: String(shift.branch_id), userId: user.id, action: 'CLOSE_SHIFT', entityType: 'SHIFT', entityId: shiftId,
+    details: { expected_cents: expectedCash, counted_cents: body.data.counted_cash_cents, variance_cents: variance },
+  });
 
   const closed = await c.env.DB.prepare(`SELECT * FROM cashier_shifts WHERE id = ?`).bind(shiftId).first();
   return c.json({ shift: closed });

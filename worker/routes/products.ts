@@ -3,18 +3,21 @@ import { z } from 'zod';
 import type { AppEnv, HonoVariables } from '../types';
 import {
   assertBranchAccess,
+  auditStatement,
   recordAuditLog,
   requireAuth,
   requirePermission,
   resolveScopedBranchIds,
 } from '../middleware/auth';
-import { addStockBatch, deductStockWithFifo } from '../services/inventory';
-import { generateId } from '../services/money';
+import { StockError, isConstraintError, planStockIn, planStockOut, withStockRetry } from '../services/inventory';
+import { docNumber, generateId } from '../services/money';
+import { importRoutes } from './imports';
 import { updateColumns, removedTag } from '../services/crud';
 
 
 export const productRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
 productRoutes.use('*', requireAuth);
+productRoutes.route('/imports', importRoutes);
 
 productRoutes.get('/meta', async (c) => {
   const user = c.get('user');
@@ -40,23 +43,24 @@ productRoutes.get('/', async (c) => {
   const scoped = await resolveScopedBranchIds(c.env.DB, user, branchParam);
   if (!scoped.ok) return c.json({ error: scoped.message }, scoped.status);
 
-  const branchIds = scoped.branchIds;
-  const branchPlaceholders = branchIds.length ? branchIds.map(() => '?').join(',') : `'__none__'`;
-
   let sql = `
     SELECT p.*,
       u.code AS base_unit_code, u.name AS base_unit_name,
       b.name AS brand_name,
       cat.name AS category_name,
-      COALESCE((SELECT SUM(bi.on_hand_milli) FROM branch_inventory bi WHERE bi.product_id = p.id AND bi.branch_id IN (${branchPlaceholders})), 0) AS on_hand_milli,
-      COALESCE((SELECT SUM(bi.in_transit_milli) FROM branch_inventory bi WHERE bi.product_id = p.id AND bi.branch_id IN (${branchPlaceholders})), 0) AS in_transit_milli
+      COALESCE(st.on_hand, 0) AS on_hand_milli,
+      COALESCE(st.in_transit, 0) AS in_transit_milli
     FROM products p
     JOIN units u ON u.id = p.base_unit_id
     LEFT JOIN brands b ON b.id = p.brand_id
     LEFT JOIN categories cat ON cat.id = p.category_id
+    LEFT JOIN (
+      SELECT product_id, SUM(on_hand_milli) AS on_hand, SUM(in_transit_milli) AS in_transit
+      FROM branch_inventory WHERE branch_id IN (SELECT value FROM json_each(?)) GROUP BY product_id
+    ) st ON st.product_id = p.id
     WHERE p.business_id = ? AND p.is_active = 1
   `;
-  const params: unknown[] = [...branchIds, ...branchIds, user.business_id];
+  const params: unknown[] = [JSON.stringify(scoped.branchIds), user.business_id];
 
   if (q) {
     sql += ` AND (LOWER(p.name) LIKE LOWER(?) OR LOWER(p.sku) LIKE LOWER(?) OR p.barcode = ? OR LOWER(COALESCE(p.colour_code,'')) LIKE LOWER(?))`;
@@ -70,16 +74,18 @@ productRoutes.get('/', async (c) => {
     sql += ` AND p.brand_id = ?`;
     params.push(brandId);
   }
-  sql += ` ORDER BY p.name ASC LIMIT 200`;
+  sql += ` ORDER BY p.name ASC LIMIT 5000`;
 
   const productsRes = await c.env.DB.prepare(sql).bind(...params).all<Record<string, unknown>>();
   const sellingUnitsRes = await c.env.DB.prepare(
-    `SELECT su.*, u.code AS unit_code FROM product_selling_units su JOIN units u ON u.id = su.unit_id ORDER BY su.conversion_factor_milli ASC`
+    `SELECT su.*, u.code AS unit_code FROM product_selling_units su JOIN units u ON u.id = su.unit_id
+     JOIN products p ON p.id = su.product_id AND p.is_active = 1 ORDER BY su.conversion_factor_milli ASC`
   ).all<Record<string, unknown>>();
 
   const suByProd = new Map<string, Record<string, unknown>[]>();
   for (const su of sellingUnitsRes.results) {
     const pid = String(su.product_id);
+    if (!user.can_view_cost_and_profit) delete su.packaging_cost_cents;
     const list = suByProd.get(pid) ?? [];
     list.push(su);
     suByProd.set(pid, list);
@@ -101,7 +107,7 @@ productRoutes.get('/', async (c) => {
 });
 
 const createProductSchema = z.object({
-  sku: z.string().min(2),
+  sku: z.string().trim().min(2),
   barcode: z.string().optional().nullable(),
   name: z.string().min(2),
   brand_id: z.string().optional().nullable(),
@@ -111,6 +117,7 @@ const createProductSchema = z.object({
   allow_custom_qty: z.boolean().default(false),
   is_case_pack_managed: z.boolean().default(false),
   colour_code: z.string().optional().nullable(),
+  colour_name: z.string().optional().nullable(),
   colour_hex: z.string().optional().nullable(),
   size_label: z.string().optional().nullable(),
   default_cost_cents: z.number().int().min(0),
@@ -144,92 +151,197 @@ productRoutes.post('/', requirePermission('inventory', 'create'), async (c) => {
 
   const d = parsed.data;
   const id = generateId('prod');
-  const barcode = d.barcode || `479${Date.now().toString().slice(-10)}`;
-
-  await c.env.DB.prepare(
-    `INSERT INTO products (
-      id, business_id, sku, barcode, name, brand_id, category_id, base_unit_id,
-      allow_fractional, allow_custom_qty, is_case_pack_managed, colour_code, colour_hex, size_label,
-      image_url, default_cost_cents, default_retail_cents, default_wholesale_cents, default_mrp_cents,
-      min_stock_milli, reorder_level_milli
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '/assets/cat-paints.webp', ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      user.business_id,
-      d.sku.toUpperCase(),
-      barcode,
-      d.name,
-      d.brand_id ?? null,
-      d.category_id ?? null,
-      d.base_unit_id,
-      d.allow_fractional ? 1 : 0,
-      d.allow_custom_qty ? 1 : 0,
-      d.is_case_pack_managed ? 1 : 0,
-      d.colour_code ?? null,
-      d.colour_hex ?? null,
-      d.size_label ?? null,
-      d.default_cost_cents,
-      d.default_retail_cents,
-      d.default_wholesale_cents,
-      d.default_mrp_cents || d.default_retail_cents,
-      d.min_stock_milli,
-      d.reorder_level_milli
-    )
-    .run();
-
-  if (d.selling_units?.length) {
-    for (const [i, su] of d.selling_units.entries()) {
-      await c.env.DB.prepare(
-        `INSERT INTO product_selling_units (
-          id, product_id, unit_id, label, conversion_factor_milli, retail_cents, wholesale_cents, mrp_cents, packaging_cost_cents, barcode, is_default
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          generateId('su'),
-          id,
-          su.unit_id,
-          su.label,
-          su.conversion_factor_milli,
-          su.retail_cents,
-          su.wholesale_cents,
-          su.mrp_cents || su.retail_cents,
-          su.packaging_cost_cents,
-          su.barcode ?? null,
-          i === 0 ? 1 : 0
-        )
-        .run();
-    }
-  }
-
-  if (d.opening_branch_id && d.opening_qty_milli && d.opening_qty_milli > 0) {
+  const sku = d.sku.toUpperCase();
+  const barcode = d.barcode?.trim() || null;
+  const db = c.env.DB;
+  if (!user.can_view_cost_and_profit && d.default_cost_cents > 0) return c.json({ error: 'You are not allowed to set purchase prices' }, 403);
+  if (d.opening_branch_id) {
     const check = assertBranchAccess(user, d.opening_branch_id);
     if (!check.ok) return c.json({ error: check.message }, 403);
-    await addStockBatch(c.env.DB, {
-      branchId: d.opening_branch_id,
-      productId: id,
-      qtyBaseMilli: d.opening_qty_milli,
-      unitCostCents: d.default_cost_cents,
-      batchNumber: `OPEN-${d.sku.toUpperCase()}`,
-      movementType: 'OPENING',
-      referenceType: 'PRODUCT_CREATE',
-      referenceId: id,
-      notes: 'Opening stock on product registration',
-      userId: user.id,
-    });
   }
 
-  await recordAuditLog(c.env.DB, {
-    businessId: user.business_id,
-    branchId: d.opening_branch_id ?? null,
-    userId: user.id,
-    action: 'CREATE_PRODUCT',
-    entityType: 'PRODUCT',
-    entityId: id,
-    details: { sku: d.sku, name: d.name },
-  });
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO products (
+          id, business_id, sku, barcode, name, brand_id, category_id, base_unit_id,
+          allow_fractional, allow_custom_qty, is_case_pack_managed, colour_code, colour_name, colour_hex, size_label,
+          image_url, default_cost_cents, default_retail_cents, default_wholesale_cents, default_mrp_cents,
+          min_stock_milli, reorder_level_milli
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '/assets/cat-paints.webp', ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id, user.business_id, sku, barcode, d.name, d.brand_id || null, d.category_id || null, d.base_unit_id,
+        d.allow_fractional ? 1 : 0, d.allow_custom_qty ? 1 : 0, d.is_case_pack_managed ? 1 : 0, d.colour_code || null, d.colour_name || null, d.colour_hex || null, d.size_label || null,
+        d.default_cost_cents, d.default_retail_cents, d.default_wholesale_cents || d.default_retail_cents, d.default_mrp_cents || d.default_retail_cents,
+        d.min_stock_milli, d.reorder_level_milli
+      ),
+    ...(d.selling_units ?? []).map((su, i) =>
+      db
+        .prepare(
+          `INSERT INTO product_selling_units (id, product_id, unit_id, label, conversion_factor_milli, retail_cents, wholesale_cents, mrp_cents, packaging_cost_cents, barcode, is_default)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(generateId('su'), id, su.unit_id, su.label, su.conversion_factor_milli, su.retail_cents, su.wholesale_cents, su.mrp_cents || su.retail_cents, su.packaging_cost_cents, su.barcode || null, i === 0 ? 1 : 0)
+    ),
+    ...(d.opening_branch_id && d.opening_qty_milli
+      ? planStockIn(db, d.opening_branch_id, [{ productId: id, qtyBaseMilli: d.opening_qty_milli, unitCostCents: d.default_cost_cents, batchNumber: `OPEN-${sku}` }], {
+          movementType: 'OPENING', referenceType: 'PRODUCT_CREATE', referenceId: id, notes: 'Opening stock on product registration', userId: user.id,
+        })
+      : []),
+    auditStatement(db, { businessId: user.business_id, branchId: d.opening_branch_id ?? null, userId: user.id, action: 'CREATE_PRODUCT', entityType: 'PRODUCT', entityId: id, details: { sku, name: d.name } }),
+  ];
+  try {
+    await db.batch(statements);
+  } catch (err) {
+    if (isConstraintError(err, 'UNIQUE')) return c.json({ error: 'This SKU or barcode is already used by another product' }, 409);
+    if (isConstraintError(err, 'FOREIGN KEY')) return c.json({ error: 'Unknown brand, category or unit' }, 400);
+    throw err;
+  }
 
   return c.json({ id, barcode }, 201);
+});
+
+// Add a brand or category
+for (const [path, table, prefix, label] of [['/brands', 'brands', 'brd', 'Brand'], ['/categories', 'categories', 'cat', 'Category']] as const) {
+  productRoutes.post(path, requirePermission('inventory', 'create'), async (c) => {
+    const user = c.get('user');
+    const body = z.object({ name: z.string().trim().min(2).max(80) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: `${label} name is required` }, 400);
+    const dup = await c.env.DB.prepare(`SELECT id FROM ${table} WHERE LOWER(name) = LOWER(?)`).bind(body.data.name).first();
+    if (dup) return c.json({ error: `${label} already exists` }, 409);
+    const id = generateId(prefix);
+    await c.env.DB.prepare(`INSERT INTO ${table} (id, business_id, name) VALUES (?, ?, ?)`).bind(id, user.business_id, body.data.name).run();
+    return c.json({ id, name: body.data.name }, 201);
+  });
+}
+
+/** Replace the selling sizes of a product (250ml, 1L, box …). Sizes already used on invoices can be edited but not deleted. */
+productRoutes.put('/:id/selling-units', requirePermission('inventory', 'edit'), async (c) => {
+  const user = c.get('user');
+  const db = c.env.DB;
+  const productId = c.req.param('id') ?? '';
+  const parsed = z
+    .object({
+      allow_fractional: z.boolean(),
+      selling_units: z
+        .array(
+          z.object({
+            id: z.string().optional(),
+            unit_id: z.string().min(1),
+            label: z.string().trim().min(1).max(60),
+            conversion_factor_milli: z.number().int().positive().max(1e10),
+            retail_cents: z.number().int().min(0),
+            wholesale_cents: z.number().int().min(0),
+            mrp_cents: z.number().int().min(0),
+            barcode: z.string().trim().nullable().optional(),
+          })
+        )
+        .max(30),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Each selling size needs a name and a quantity above zero' }, 400);
+  const d = parsed.data;
+  const prod = await db.prepare(`SELECT id FROM products WHERE id = ? AND business_id = ? AND is_active = 1`).bind(productId, user.business_id).first();
+  if (!prod) return c.json({ error: 'Product not found' }, 404);
+  const current = await db
+    .prepare(
+      `SELECT su.id, su.label, su.conversion_factor_milli, EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.selling_unit_id = su.id) AS used FROM product_selling_units su WHERE su.product_id = ?`
+    )
+    .bind(productId)
+    .all<{ id: string; label: string; conversion_factor_milli: number; used: number }>();
+  const byId = new Map(current.results.map((s) => [s.id, s]));
+  if (d.selling_units.some((s) => s.id && !byId.has(s.id))) return c.json({ error: 'Selling size not found' }, 404);
+  const keep = new Set(d.selling_units.map((s) => s.id).filter(Boolean));
+  const gone = current.results.filter((s) => !keep.has(s.id));
+  const blocked = gone.find((s) => s.used);
+  if (blocked) return c.json({ error: `"${blocked.label}" is on past invoices and cannot be deleted` }, 409);
+  const resized = d.selling_units.find((s) => s.id && byId.get(s.id)!.used && byId.get(s.id)!.conversion_factor_milli !== s.conversion_factor_milli);
+  if (resized) return c.json({ error: `"${resized.label}" is on past invoices, so its quantity cannot change. Add a new size instead.` }, 409);
+  try {
+    await db.batch([
+      db.prepare(`UPDATE products SET allow_fractional = ?1, allow_custom_qty = ?1, updated_at = datetime('now') WHERE id = ?2`).bind(d.allow_fractional ? 1 : 0, productId),
+      db.prepare(`DELETE FROM product_selling_units WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(gone.map((g) => g.id))),
+      ...d.selling_units.map((s, i) =>
+        s.id
+          ? db
+              .prepare(`UPDATE product_selling_units SET unit_id = ?, label = ?, conversion_factor_milli = ?, retail_cents = ?, wholesale_cents = ?, mrp_cents = ?, barcode = ?, is_default = ? WHERE id = ?`)
+              .bind(s.unit_id, s.label, s.conversion_factor_milli, s.retail_cents, s.wholesale_cents || s.retail_cents, s.mrp_cents || s.retail_cents, s.barcode || null, i === 0 ? 1 : 0, s.id)
+          : db
+              .prepare(
+                `INSERT INTO product_selling_units (id, product_id, unit_id, label, conversion_factor_milli, retail_cents, wholesale_cents, mrp_cents, barcode, is_default) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(generateId('su'), productId, s.unit_id, s.label, s.conversion_factor_milli, s.retail_cents, s.wholesale_cents || s.retail_cents, s.mrp_cents || s.retail_cents, s.barcode || null, i === 0 ? 1 : 0)
+      ),
+      auditStatement(db, { businessId: user.business_id, userId: user.id, action: 'UPDATE_SELLING_UNITS', entityType: 'PRODUCT', entityId: productId, details: { sizes: d.selling_units.map((s) => s.label), fractional: d.allow_fractional } }),
+    ]);
+  } catch (err) {
+    if (isConstraintError(err, 'UNIQUE')) return c.json({ error: 'A barcode is already used by another size' }, 409);
+    if (isConstraintError(err, 'FOREIGN KEY')) return c.json({ error: 'Unknown unit' }, 400);
+    throw err;
+  }
+  return c.json({ success: true });
+});
+
+/** Physical stock count: compares counted quantities with the system and posts the differences. */
+productRoutes.post('/stock-count', requirePermission('inventory', 'approve'), async (c) => {
+  const user = c.get('user');
+  const db = c.env.DB;
+  const parsed = z
+    .object({
+      branch_id: z.string().min(1),
+      notes: z.string().max(300).optional(),
+      items: z.array(z.object({ product_id: z.string().min(1), system_qty_milli: z.number().int().min(0), counted_qty_milli: z.number().int().min(0).max(1e12) })).min(1).max(500),
+    })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: 'Invalid stock count' }, 400);
+  const d = parsed.data;
+  if (new Set(d.items.map((i) => i.product_id)).size !== d.items.length) return c.json({ error: 'Each product may be counted once' }, 400);
+  const check = assertBranchAccess(user, d.branch_id);
+  if (!check.ok) return c.json({ error: check.message }, 403);
+
+  const rows = await db
+    .prepare(
+      `SELECT p.id, p.name, p.default_cost_cents, COALESCE((SELECT on_hand_milli FROM branch_inventory bi WHERE bi.branch_id = ?2 AND bi.product_id = p.id AND bi.variant_id IS NULL), 0) AS on_hand
+       FROM products p WHERE p.business_id = ?3 AND p.is_active = 1 AND p.id IN (SELECT value FROM json_each(?1))`
+    )
+    .bind(JSON.stringify(d.items.map((i) => i.product_id)), d.branch_id, user.business_id)
+    .all<{ id: string; name: string; default_cost_cents: number; on_hand: number }>();
+  const byId = new Map(rows.results.map((r) => [r.id, r]));
+  for (const i of d.items) {
+    const p = byId.get(i.product_id);
+    if (!p) return c.json({ error: 'Product not found' }, 404);
+    // Something was sold or received while counting: the count is out of date for this product
+    if (Number(p.on_hand) !== i.system_qty_milli) return c.json({ error: `Stock of ${p.name} changed while you were counting. Refresh and count it again.` }, 409);
+  }
+  const id = generateId('cnt');
+  const number = docNumber('CNT');
+  const meta = { movementType: 'STOCK_COUNT' as const, referenceType: 'STOCK_COUNT', referenceId: id, notes: `Stock count ${number}`, userId: user.id };
+  const minus = d.items.filter((i) => i.counted_qty_milli < i.system_qty_milli).map((i) => ({ productId: i.product_id, qtyBaseMilli: i.system_qty_milli - i.counted_qty_milli }));
+  const plus = d.items
+    .filter((i) => i.counted_qty_milli > i.system_qty_milli)
+    .map((i) => ({ productId: i.product_id, qtyBaseMilli: i.counted_qty_milli - i.system_qty_milli, unitCostCents: Number(byId.get(i.product_id)!.default_cost_cents), batchNumber: number }));
+  try {
+    const out = minus.length ? (await planStockOut(db, d.branch_id, minus, meta)).statements : [];
+    await db.batch([
+      ...out,
+      ...(plus.length ? planStockIn(db, d.branch_id, plus, meta) : []),
+      db
+        .prepare(`INSERT INTO stock_counts (id, branch_id, count_number, status, notes, counted_by, approved_by, completed_at) VALUES (?, ?, ?, 'RECONCILED', ?, ?, ?, datetime('now'))`)
+        .bind(id, d.branch_id, number, d.notes ?? null, user.id, user.id),
+      db
+        .prepare(
+          `INSERT INTO stock_count_items (id, stock_count_id, product_id, system_qty_milli, counted_qty_milli, variance_milli)
+           SELECT json_extract(j.value,'$.id'), ?2, json_extract(j.value,'$.p'), json_extract(j.value,'$.s'), json_extract(j.value,'$.c'), json_extract(j.value,'$.c') - json_extract(j.value,'$.s') FROM json_each(?1) j`
+        )
+        .bind(JSON.stringify(d.items.map((i) => ({ id: generateId('cti'), p: i.product_id, s: i.system_qty_milli, c: i.counted_qty_milli }))), id),
+      auditStatement(db, { businessId: user.business_id, branchId: d.branch_id, userId: user.id, action: 'STOCK_COUNT', entityType: 'STOCK_COUNT', entityId: id, details: { number, counted: d.items.length, short: minus.length, over: plus.length } }),
+    ]);
+  } catch (err) {
+    if (err instanceof StockError || isConstraintError(err, 'CHECK')) return c.json({ error: 'Stock changed while saving. Refresh and try again.' }, 409);
+    throw err;
+  }
+  return c.json({ id, count_number: number, short: minus.length, over: plus.length }, 201);
 });
 
 // Stock Adjustment / Damage / Wastage / Unpack Conversion
@@ -320,38 +432,31 @@ productRoutes.post('/adjust', requirePermission('inventory', 'edit'), async (c) 
   const check = assertBranchAccess(user, d.branch_id);
   if (!check.ok) return c.json({ error: check.message }, 403);
 
+  const db = c.env.DB;
+  const prod = await db.prepare(`SELECT name, default_cost_cents FROM products WHERE id = ? AND business_id = ? AND is_active = 1`)
+    .bind(d.product_id, user.business_id)
+    .first<{ name: string; default_cost_cents: number }>();
+  if (!prod) return c.json({ error: 'Product not found' }, 404);
+  const refId = generateId('adj');
+  const meta = { referenceType: 'ADJUSTMENT', referenceId: refId, notes: d.notes, userId: user.id };
+  const audit = auditStatement(db, {
+    businessId: user.business_id, branchId: d.branch_id, userId: user.id, action: 'STOCK_ADJUSTMENT', entityType: 'PRODUCT', entityId: d.product_id,
+    details: { type: d.adjustment_type, qty: d.qty_base_milli / 1000, product: prod.name, notes: d.notes },
+  });
+  const { adjustment_type: type } = d;
   try {
-    if (d.adjustment_type === 'ADJUSTMENT_IN') {
-      const prod = await c.env.DB.prepare(`SELECT default_cost_cents FROM products WHERE id = ?`)
-        .bind(d.product_id)
-        .first<{ default_cost_cents: number }>();
-      await addStockBatch(c.env.DB, {
-        branchId: d.branch_id,
-        productId: d.product_id,
-        qtyBaseMilli: d.qty_base_milli,
-        unitCostCents: d.unit_cost_cents ?? prod?.default_cost_cents ?? 0,
-        batchNumber: `ADJ-${Date.now().toString().slice(-6)}`,
-        movementType: 'ADJUSTMENT_IN',
-        referenceType: 'ADJUSTMENT',
-        referenceId: generateId('adj'),
-        notes: d.notes,
-        userId: user.id,
-      });
-    } else {
-      await deductStockWithFifo(c.env.DB, {
-        branchId: d.branch_id,
-        productId: d.product_id,
-        qtyBaseMilli: d.qty_base_milli,
-        movementType: d.adjustment_type,
-        referenceType: 'ADJUSTMENT',
-        referenceId: generateId('adj'),
-        notes: d.notes,
-        userId: user.id,
-      });
-    }
+    await withStockRetry(async () => {
+      const line = { productId: d.product_id, qtyBaseMilli: d.qty_base_milli };
+      const stmts =
+        type === 'ADJUSTMENT_IN'
+          ? planStockIn(db, d.branch_id, [{ ...line, unitCostCents: (user.can_view_cost_and_profit ? d.unit_cost_cents : undefined) ?? prod.default_cost_cents, batchNumber: docNumber('ADJ') }], { ...meta, movementType: type })
+          : (await planStockOut(db, d.branch_id, [line], { ...meta, movementType: type })).statements;
+      await db.batch([...stmts, audit]);
+    });
     return c.json({ success: true });
   } catch (err) {
-    return c.json({ error: err instanceof Error ? err.message : 'Adjustment failed' }, 400);
+    if (err instanceof StockError) return c.json({ error: err.message }, 400);
+    throw err;
   }
 });
 
@@ -380,7 +485,7 @@ productRoutes.post('/unpack', requirePermission('inventory', 'edit'), async (c) 
 
   const baseMilliToOpen = su.conversion_factor_milli * d.containers_to_open;
   const inv = await c.env.DB.prepare(
-    `SELECT on_hand_milli, opened_bulk_milli FROM branch_inventory WHERE branch_id = ? AND product_id = ?`
+    `SELECT on_hand_milli, opened_bulk_milli FROM branch_inventory WHERE branch_id = ? AND product_id = ? AND variant_id IS NULL`
   )
     .bind(d.branch_id, d.product_id)
     .first<{ on_hand_milli: number; opened_bulk_milli: number }>();
@@ -466,7 +571,7 @@ productRoutes.get('/export/csv', requirePermission('inventory', 'export'), async
   const user = c.get('user');
   const rows = await c.env.DB.prepare(
     `SELECT p.sku, p.barcode, p.name, u.code AS base_unit, p.default_retail_cents, p.default_wholesale_cents, p.default_cost_cents
-     FROM products p JOIN units u ON u.id = p.base_unit_id WHERE p.business_id = ? ORDER BY p.sku`
+     FROM products p JOIN units u ON u.id = p.base_unit_id WHERE p.business_id = ? AND p.is_active = 1 ORDER BY p.sku`
   )
     .bind(user.business_id)
     .all<Record<string, unknown>>();
@@ -475,13 +580,15 @@ productRoutes.get('/export/csv', requirePermission('inventory', 'export'), async
     ? ['SKU', 'Barcode', 'Name', 'BaseUnit', 'Retail_LKR', 'Wholesale_LKR', 'Cost_LKR']
     : ['SKU', 'Barcode', 'Name', 'BaseUnit', 'Retail_LKR', 'Wholesale_LKR'];
 
+  // Quote every text cell; a leading = + - @ would run as a formula in Excel
+  const text = (v: unknown) => `"${String(v ?? '').replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`;
   const lines = [
     headers.join(','),
     ...rows.results.map((r) => {
       const cols = [
-        r.sku,
-        r.barcode ?? '',
-        `"${String(r.name).replace(/"/g, '""')}"`,
+        text(r.sku),
+        text(r.barcode),
+        text(r.name),
         r.base_unit,
         (Number(r.default_retail_cents) / 100).toFixed(2),
         (Number(r.default_wholesale_cents) / 100).toFixed(2),
@@ -491,7 +598,7 @@ productRoutes.get('/export/csv', requirePermission('inventory', 'export'), async
     }),
   ];
 
-  return new Response(lines.join('\n'), {
+  return new Response('\uFEFF' + lines.join('\r\n'), {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': 'attachment; filename="sureshan-products.csv"',
@@ -513,16 +620,19 @@ productRoutes.patch('/:id', requirePermission('inventory', 'edit'), async (c) =>
       size_label: z.string().nullable().optional(),
       description: z.string().nullable().optional(),
       image_url: z.string().nullable().optional(),
+      colour_code: z.string().nullable().optional(),
+      colour_name: z.string().nullable().optional(),
       colour_hex: z.string().nullable().optional(),
+      reorder_level_milli: z.number().int().min(0).optional(),
+      needs_verification: z.boolean().optional(),
     })
     .safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) return c.json({ error: 'Invalid product details' }, 400);
-  const d = { ...parsed.data, barcode: parsed.data.barcode === '' ? null : parsed.data.barcode };
+  const d = { ...parsed.data, sku: parsed.data.sku?.trim().toUpperCase(), barcode: parsed.data.barcode === '' ? null : parsed.data.barcode };
   try {
     await updateColumns(c.env.DB, 'products', id, user.business_id, d);
   } catch (err) {
-    const msg = String(err);
-    if (msg.includes('UNIQUE')) return c.json({ error: 'SKU or barcode already used by another product' }, 409);
+    if (isConstraintError(err, 'UNIQUE')) return c.json({ error: 'SKU or barcode already used by another product' }, 409);
     throw err;
   }
   await recordAuditLog(c.env.DB, { businessId: user.business_id, userId: user.id, action: 'UPDATE_PRODUCT', entityType: 'PRODUCT', entityId: id, details: d });
