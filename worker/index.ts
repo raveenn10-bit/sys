@@ -43,9 +43,16 @@ export function createApp() {
   // Health & automatic first-boot demo seed check for development/staging
   app.get('/api/health', async (c) => {
     await seedDatabase(c.env.DB);
+    // Shows whether migration 0003 has reached this database (deploy check)
+    const dbReady = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM pragma_table_info('products') WHERE name IN ('needs_verification', 'colour_name')`)
+      .first<{ n: number }>()
+      .then((r) => Number(r?.n) === 2)
+      .catch(() => false);
     return c.json({
       status: 'ok',
       service: 'sureshan-paint-erp',
+      release: '2026-12-26',
+      db_ready: dbReady,
       timezone: c.env.TIMEZONE || 'Asia/Colombo',
       phase2_public_catalog: c.env.PHASE_2_PUBLIC_CATALOG === 'true',
     });
