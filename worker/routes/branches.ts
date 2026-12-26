@@ -45,7 +45,7 @@ branchRoutes.get('/', async (c) => {
     query += ` AND b.id IN (${user.assigned_branch_ids.map(() => '?').join(',')})`;
     params.push(...user.assigned_branch_ids);
   }
-  query += ` ORDER BY b.is_active DESC, b.created_at ASC`;
+  query += ` ORDER BY b.is_active DESC, b.is_demo ASC, b.created_at ASC, b.rowid ASC`;
   const res = await c.env.DB.prepare(query).bind(...params).all<Record<string, unknown>>();
 
   const sanitized = res.results.map((row) =>

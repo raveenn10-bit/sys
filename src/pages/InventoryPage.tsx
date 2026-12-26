@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Download, Boxes, SlidersHorizontal, Layers, Tag, Search, AlertCircle, Pencil, Trash2 } from 'lucide-react';
+import { Plus, Download, Boxes, SlidersHorizontal, Layers, Tag, Search, AlertCircle, Pencil, Trash2, Upload, Ruler } from 'lucide-react';
 import { apiFetch, getAuthToken } from '../lib/api';
 import { formatDateLK, formatLkr, formatQtyMilli } from '../lib/format';
 import { Badge, Button, Card, ConfirmRemoveModal, EditRecordModal, Modal, useToast } from '../components/ui';
+import { useWriteBranch } from '../components/BranchPicker';
+import { ImportProducts } from '../components/ImportProducts';
+import { SellingSizes } from '../components/SellingSizes';
+import { StockCount } from '../components/StockCount';
 import type { EditField } from '../components/ui';
 import type { BranchSummary, UserProfile } from '../components/Layout';
 
@@ -15,7 +19,13 @@ export function InventoryPage({
   branches: BranchSummary[];
   user: UserProfile;
 }) {
-  const [tab, setTab] = useState<'products' | 'batches' | 'movements'>('products');
+  const [tab, setTab] = useState<'products' | 'count' | 'batches' | 'movements'>('products');
+  const can = (a: string) => user.role_slug === 'super_admin' || Boolean(user.permissions.inventory?.includes(a as never));
+  const [importOpen, setImportOpen] = useState(false);
+  const [sizesProd, setSizesProd] = useState<Record<string, unknown> | null>(null);
+  const [countProducts, setCountProducts] = useState<Record<string, unknown>[]>([]);
+  const [onlyCheck, setOnlyCheck] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [products, setProducts] = useState<Record<string, unknown>[]>([]);
   const [batches, setBatches] = useState<Record<string, unknown>[]>([]);
   const [movements, setMovements] = useState<Record<string, unknown>[]>([]);
@@ -41,7 +51,10 @@ export function InventoryPage({
   const { pushToast } = useToast();
   const [editProd, setEditProd] = useState<Record<string, unknown> | null>(null);
   const [removeProd, setRemoveProd] = useState<Record<string, unknown> | null>(null);
-  async function saveProd(payload: Record<string, unknown>) {
+  async function saveProd({ reorder_level, ...payload }: Record<string, unknown>) {
+    payload.reorder_level_milli = Math.round(Number(reorder_level) * 1000);
+    // Saving the details of an imported product means someone has checked it
+    if (Number(editProd?.needs_verification) === 1) payload.needs_verification = false;
     try {
       await apiFetch(`/api/products/${encodeURIComponent(String(editProd?.id))}`, { method: 'PATCH', body: JSON.stringify(payload) });
       pushToast({ type: 'success', title: 'Product Updated' });
@@ -65,23 +78,41 @@ export function InventoryPage({
   // New Product Form State
   const [sku, setSku] = useState('');
   const [name, setName] = useState('');
-  const [baseUnitId, setBaseUnitId] = useState('u_tin');
-  const [brandId, setBrandId] = useState('brd_1');
-  const [categoryId, setCategoryId] = useState('cat_emulsion');
-  const [costLkr, setCostLkr] = useState('5000');
-  const [retailLkr, setRetailLkr] = useState('6800');
-  const [wholesaleLkr, setWholesaleLkr] = useState('6200');
-  const [openingQty, setOpeningQty] = useState('20');
-  const [allowFractional, setAllowFractional] = useState(false);
+  const [baseUnitId, setBaseUnitId] = useState('u_l');
+  const [brandId, setBrandId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [costLkr, setCostLkr] = useState('');
+  const [retailLkr, setRetailLkr] = useState('');
+  const [wholesaleLkr, setWholesaleLkr] = useState('');
+  const [openingQty, setOpeningQty] = useState('');
+  const [allowFractional, setAllowFractional] = useState(true);
+
+  const [extra, setExtra] = useState({ barcode: '', mrp: '', colour_name: '', colour_code: '', size: '', reorder: '' });
 
   // Adjust Stock State
   const [adjType, setAdjType] = useState<'ADJUSTMENT_IN' | 'ADJUSTMENT_OUT' | 'DAMAGE' | 'WASTAGE'>('ADJUSTMENT_IN');
   const [adjQty, setAdjQty] = useState('1');
   const [adjNotes, setAdjNotes] = useState('');
 
-  const targetBranchId = selectedBranchId === 'ALL' ? branches[0]?.id || 'br_waikkala' : selectedBranchId;
+  const { branchId: targetBranchId, picker: branchPicker } = useWriteBranch(selectedBranchId, branches);
+
+  async function loadCount() {
+    const r = await apiFetch<{ products: Record<string, unknown>[] }>(`/api/products?branch_id=${encodeURIComponent(targetBranchId)}`);
+    setCountProducts(r.products);
+  }
+  useEffect(() => {
+    if (tab === 'count' && targetBranchId) loadCount().catch(() => undefined);
+  }, [tab, targetBranchId]);
 
   async function loadAll() {
+    try {
+      await fetchAll();
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Could not load inventory', description: err instanceof Error ? err.message : '' });
+    }
+  }
+
+  async function fetchAll() {
     const [pRes, mRes, movRes] = await Promise.all([
       apiFetch<{ products: Record<string, unknown>[] }>(`/api/products?branch_id=${encodeURIComponent(selectedBranchId)}`),
       apiFetch<{ units: Record<string, unknown>[]; brands: Record<string, unknown>[]; categories: Record<string, unknown>[] }>('/api/products/meta'),
@@ -102,14 +133,22 @@ export function InventoryPage({
 
   async function handleCreateProduct(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await apiFetch('/api/products', {
         method: 'POST',
         body: JSON.stringify({
           sku,
           name,
-          brand_id: brandId,
-          category_id: categoryId,
+          barcode: extra.barcode || null,
+          brand_id: brandId || null,
+          category_id: categoryId || null,
+          colour_name: extra.colour_name || null,
+          colour_code: extra.colour_code || null,
+          size_label: extra.size || null,
+          default_mrp_cents: Math.round(Number(extra.mrp) * 100),
+          reorder_level_milli: Math.round(Number(extra.reorder) * 1000),
           base_unit_id: baseUnitId,
           allow_fractional: allowFractional,
           allow_custom_qty: allowFractional,
@@ -124,15 +163,37 @@ export function InventoryPage({
       setCreateOpen(false);
       setSku('');
       setName('');
+      setCostLkr('');
+      setRetailLkr('');
+      setWholesaleLkr('');
+      setOpeningQty('');
+      setExtra({ barcode: '', mrp: '', colour_name: '', colour_code: '', size: '', reorder: '' });
       loadAll();
     } catch (err) {
       pushToast({ type: 'error', title: 'Failed', description: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function addMeta(kind: 'brands' | 'categories') {
+    const label = kind === 'brands' ? 'brand' : 'category';
+    const value = window.prompt(`New ${label} name`)?.trim();
+    if (!value) return;
+    try {
+      const r = await apiFetch<{ id: string }>(`/api/products/${kind}`, { method: 'POST', body: JSON.stringify({ name: value }) });
+      setMeta(await apiFetch<typeof meta>('/api/products/meta'));
+      if (kind === 'brands') setBrandId(r.id);
+      else setCategoryId(r.id);
+    } catch (err) {
+      pushToast({ type: 'error', title: `Could not add ${label}`, description: err instanceof Error ? err.message : '' });
     }
   }
 
   async function handleAdjust(e: React.FormEvent) {
     e.preventDefault();
-    if (!adjustProd) return;
+    if (!adjustProd || saving) return;
+    setSaving(true);
     try {
       await apiFetch('/api/products/adjust', {
         method: 'POST',
@@ -150,6 +211,8 @@ export function InventoryPage({
       loadAll();
     } catch (err) {
       pushToast({ type: 'error', title: 'Adjustment Failed', description: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -219,16 +282,22 @@ export function InventoryPage({
 
   const visibleProducts = products.filter((p) => {
     if (onlyNoPrice && !hasNoPrice(p)) return false;
+    if (onlyCheck && Number(p.needs_verification) !== 1) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
-    return [p.name, p.sku, p.brand_name, p.category_name].some((v) => String(v || '').toLowerCase().includes(q));
+    return [p.name, p.sku, p.barcode, p.colour_code, p.colour_name, p.brand_name, p.category_name].some((v) => String(v || '').toLowerCase().includes(q));
   });
+  const checkCount = products.filter((p) => Number(p.needs_verification) === 1).length;
   const noPriceCount = products.filter(hasNoPrice).length;
 
   async function handleExportCsv() {
     const res = await fetch('/api/products/export/csv', {
       headers: { Authorization: `Bearer ${getAuthToken()}` },
     });
+    if (!res.ok) {
+      pushToast({ type: 'error', title: 'Export failed' });
+      return;
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -247,32 +316,41 @@ export function InventoryPage({
             Single-stock multi-unit selling, Case/Pack unpack conversions, and batch-level FIFO valuation
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" onClick={handleExportCsv}>
-            <Download className="w-4 h-4" /> Export CSV
-          </Button>
-          <Button variant="gold" onClick={() => setCreateOpen(true)}>
-            <Plus className="w-4 h-4" /> Register Product
-          </Button>
+        <div className="flex flex-wrap gap-2">
+          {can('export') && (
+            <Button variant="secondary" onClick={handleExportCsv}>
+              <Download className="w-4 h-4" /> Export CSV
+            </Button>
+          )}
+          {can('create') && (
+            <Button variant="secondary" onClick={() => setImportOpen(true)}>
+              <Upload className="w-4 h-4" /> Import
+            </Button>
+          )}
+          {can('create') && (
+            <Button variant="gold" onClick={() => setCreateOpen(true)}>
+              <Plus className="w-4 h-4" /> Register Product
+            </Button>
+          )}
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-slate-200 dark:border-navy-800 pb-2">
-        {(['products', ...(user.can_view_cost_and_profit ? ['batches'] : []), 'movements'] as const).map((t) => (
+      <div className="flex gap-2 overflow-x-auto border-b border-slate-200 dark:border-navy-800 pb-2">
+        {(['products', ...(can('approve') ? ['count'] : []), ...(user.can_view_cost_and_profit ? ['batches'] : []), 'movements'] as const).map((t) => (
           <button
             key={t}
-            onClick={() => setTab(t as 'products' | 'batches' | 'movements')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold capitalize transition ${
+            onClick={() => setTab(t as 'products' | 'count' | 'batches' | 'movements')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold capitalize whitespace-nowrap transition ${
               tab === t ? 'bg-navy-900 text-gold-400 dark:bg-gold-500 dark:text-navy-950' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-navy-800'
             }`}
           >
-            {t === 'batches' ? 'FIFO Cost Batches' : t === 'movements' ? 'Stock Movement Ledger' : 'Products & Units'}
+            {t === 'count' ? 'Stock Count' : t === 'batches' ? 'FIFO Cost Batches' : t === 'movements' ? 'Stock Movement Ledger' : 'Products & Units'}
           </button>
         ))}
       </div>
 
-      {tab === 'products' && (
+      {(tab === 'products' || tab === 'count') && (
         <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -294,8 +372,31 @@ export function InventoryPage({
           >
             <AlertCircle className="w-3.5 h-3.5" /> Price not set ({noPriceCount})
           </button>
+          {checkCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyCheck((v) => !v)}
+              className={`px-3 py-2.5 rounded-xl text-xs font-bold border ${onlyCheck ? 'bg-red-600 text-white border-red-600' : 'border-red-300 text-red-700 dark:text-red-400'}`}
+            >
+              Needs checking ({checkCount})
+            </button>
+          )}
           <span className="text-xs text-slate-500 sm:ml-auto">{visibleProducts.length} products</span>
         </div>
+      )}
+
+      {tab === 'count' && (
+        <StockCount
+          key={targetBranchId}
+          branchId={targetBranchId}
+          picker={branchPicker}
+          products={countProducts}
+          search={search}
+          reload={async () => {
+            await loadCount().catch(() => undefined);
+            loadAll();
+          }}
+        />
       )}
 
       {tab === 'products' && (
@@ -313,7 +414,7 @@ export function InventoryPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-navy-800">
-                {visibleProducts.map((p) => {
+                {visibleProducts.slice(0, 200).map((p) => {
                   const sus = (p.selling_units || []) as Record<string, unknown>[];
                   const noPrice = hasNoPrice(p);
                   return (
@@ -345,6 +446,7 @@ export function InventoryPage({
                         <div className="flex flex-wrap gap-1 mt-1">
                           {Number(p.allow_fractional) === 1 && <Badge tone="gold">Fractional ({String(p.base_unit_code)})</Badge>}
                           {Number(p.is_case_pack_managed) === 1 && <Badge tone="info">Case/Pack/Single</Badge>}
+                          {Number(p.needs_verification) === 1 && <Badge tone="danger">Needs checking</Badge>}
                           {sus.length > 0 && <Badge>{sus.length} Selling Units</Badge>}
                         </div>
                       </td>
@@ -365,19 +467,28 @@ export function InventoryPage({
                         )}
                       </td>
                       <td className="p-3.5 text-right">
-                        <div className="flex justify-end gap-1.5">
-                          <Button size="sm" variant={noPrice ? 'gold' : 'secondary'} onClick={() => openPriceEditor(p)}>
-                            <Tag className="w-3.5 h-3.5" /> Price
-                          </Button>
-                          <Button size="sm" variant="secondary" onClick={() => setAdjustProd(p)}>
-                            <SlidersHorizontal className="w-3.5 h-3.5" /> Adjust
-                          </Button>
-                          <Button size="sm" variant="secondary" onClick={() => setEditProd(p)}>
-                            <Pencil className="w-3.5 h-3.5" /> Edit
-                          </Button>
-                          <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveProd(p)}>
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          {can('edit') && (
+                            <>
+                              <Button size="sm" variant={noPrice ? 'gold' : 'secondary'} onClick={() => openPriceEditor(p)}>
+                                <Tag className="w-3.5 h-3.5" /> Price
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => setSizesProd(p)}>
+                                <Ruler className="w-3.5 h-3.5" /> Sizes
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => setAdjustProd(p)}>
+                                <SlidersHorizontal className="w-3.5 h-3.5" /> Adjust
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => setEditProd({ ...p, reorder_level: Number(p.reorder_level_milli) / 1000 })}>
+                                <Pencil className="w-3.5 h-3.5" /> Edit
+                              </Button>
+                            </>
+                          )}
+                          {can('delete') && (
+                            <Button size="sm" variant="ghost" aria-label={`Remove ${String(p.name)}`} className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveProd(p)}>
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
                           {Number(p.is_case_pack_managed) === 1 && (
                             <Button size="sm" variant="gold" onClick={() => setUnpackProd(p)}>
                               <Boxes className="w-3.5 h-3.5" /> Unpack
@@ -392,6 +503,10 @@ export function InventoryPage({
             </table>
           </div>
         </Card>
+      )}
+
+      {tab === 'products' && visibleProducts.length > 200 && (
+        <p className="text-center text-xs text-slate-500">Showing 200 of {visibleProducts.length}. Search to find the rest.</p>
       )}
 
       {tab === 'batches' && (
@@ -409,7 +524,7 @@ export function InventoryPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-navy-800">
-                {batches.map((b) => (
+                {batches.slice(0, 300).map((b) => (
                   <tr key={String(b.id)}>
                     <td className="p-3.5 font-mono font-bold text-gold-600 dark:text-gold-400">{String(b.batch_number)}</td>
                     <td className="p-3.5 font-semibold">{String(b.product_name)}</td>
@@ -467,13 +582,17 @@ export function InventoryPage({
           </div>
           <div>
             <label className="block font-semibold mb-1">Brand</label>
-            <select value={brandId} onChange={(e) => setBrandId(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
+            <select value={brandId} onChange={(e) => (e.target.value === '+' ? addMeta('brands') : setBrandId(e.target.value))} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
+              <option value="">No brand</option>
+              <option value="+">+ Add new brand</option>
               {meta.brands.map((b) => <option key={String(b.id)} value={String(b.id)}>{String(b.name)}</option>)}
             </select>
           </div>
           <div>
             <label className="block font-semibold mb-1">Category</label>
-            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
+            <select value={categoryId} onChange={(e) => (e.target.value === '+' ? addMeta('categories') : setCategoryId(e.target.value))} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
+              <option value="">No category</option>
+              <option value="+">+ Add new category</option>
               {meta.categories.map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>)}
             </select>
           </div>
@@ -484,28 +603,44 @@ export function InventoryPage({
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Opening Stock ({targetBranchId})</label>
-            <input type="number" step="any" value={openingQty} onChange={(e) => setOpeningQty(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+            <label className="block font-semibold mb-1">Opening Stock (stock units)</label>
+            <input type="number" step="any" min="0" placeholder="0" value={openingQty} onChange={(e) => setOpeningQty(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Unit Cost (LKR)</label>
-            <input type="number" step="any" value={costLkr} onChange={(e) => setCostLkr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+            <label className="block font-semibold mb-1">Purchase Price per stock unit (Rs.)</label>
+            <input type="number" step="0.01" min="0" value={costLkr} onChange={(e) => setCostLkr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Retail Price (LKR)</label>
-            <input type="number" step="any" value={retailLkr} onChange={(e) => setRetailLkr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+            <label className="block font-semibold mb-1">Retail Price per stock unit (Rs.)</label>
+            <input type="number" step="0.01" min="0" value={retailLkr} onChange={(e) => setRetailLkr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Wholesale Price (LKR)</label>
-            <input type="number" step="any" value={wholesaleLkr} onChange={(e) => setWholesaleLkr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+            <label className="block font-semibold mb-1">Wholesale Price (Rs., empty = retail)</label>
+            <input type="number" step="0.01" min="0" value={wholesaleLkr} onChange={(e) => setWholesaleLkr(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           </div>
-          <label className="flex items-center gap-2 pt-5 font-semibold">
+          {(
+            [
+              ['mrp', 'MRP (Rs.)', 'number'],
+              ['barcode', 'Barcode', 'text'],
+              ['colour_name', 'Colour name', 'text'],
+              ['colour_code', 'Colour code', 'text'],
+              ['size', 'Size / pack', 'text'],
+              ['reorder', 'Warn when stock is at or below', 'number'],
+            ] as const
+          ).map(([k, label, type]) => (
+            <div key={k}>
+              <label className="block font-semibold mb-1">{label}</label>
+              <input type={type} step="any" min={type === 'number' ? 0 : undefined} value={extra[k]} onChange={(e) => setExtra({ ...extra, [k]: e.target.value })} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700" />
+            </div>
+          ))}
+          <div className="sm:col-span-2">{branchPicker}</div>
+          <label className="flex items-center gap-2 font-semibold">
             <input type="checkbox" checked={allowFractional} onChange={(e) => setAllowFractional(e.target.checked)} />
             Enable Fractional / Custom Quantity Selling
           </label>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="gold">Save Product</Button>
+            <Button type="submit" variant="gold" disabled={saving}>{saving ? 'Saving…' : 'Save Product'}</Button>
           </div>
         </form>
       </Modal>
@@ -607,6 +742,7 @@ export function InventoryPage({
 
       <Modal open={Boolean(adjustProd)} onClose={() => setAdjustProd(null)} title={`Adjust Stock: ${String(adjustProd?.name || '')}`}>
         <form onSubmit={handleAdjust} className="space-y-4 text-xs">
+          {branchPicker}
           <select value={adjType} onChange={(e) => setAdjType(e.target.value as typeof adjType)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
             <option value="ADJUSTMENT_IN">Stock Addition / Count Surplus (+)</option>
             <option value="ADJUSTMENT_OUT">Stock Reduction / Count Deficit (-)</option>
@@ -617,7 +753,7 @@ export function InventoryPage({
           <input required value={adjNotes} onChange={(e) => setAdjNotes(e.target.value)} placeholder="Audit reason (required)" className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700" />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setAdjustProd(null)}>Cancel</Button>
-            <Button type="submit" variant="gold">Commit Adjustment</Button>
+            <Button type="submit" variant="gold" disabled={saving}>{saving ? 'Saving…' : 'Commit Adjustment'}</Button>
           </div>
         </form>
       </Modal>
@@ -626,6 +762,7 @@ export function InventoryPage({
       <Modal open={Boolean(unpackProd)} onClose={() => setUnpackProd(null)} title={`Unpack Sealed Case/Pack: ${String(unpackProd?.name || '')}`}>
         {unpackProd && (
           <div className="space-y-3 text-xs">
+            {branchPicker}
             <p className="text-slate-500">
               Unpacking moves sealed container inventory to opened loose counter stock without double-counting total on-hand inventory.
             </p>
@@ -672,6 +809,9 @@ export function InventoryPage({
           { key: 'size_label', label: 'Size / Pack' },
           { key: 'brand_id', label: 'Brand', type: 'select', options: meta.brands.map((b) => ({ value: String(b.id), label: String(b.name) })) },
           { key: 'category_id', label: 'Category', type: 'select', options: meta.categories.map((c) => ({ value: String(c.id), label: String(c.name) })) },
+          { key: 'colour_name', label: 'Colour name' },
+          { key: 'colour_code', label: 'Colour code' },
+          { key: 'reorder_level', label: 'Warn when stock is at or below', type: 'number' },
           { key: 'image_url', label: 'Photo URL' },
           { key: 'colour_hex', label: 'Colour (hex, e.g. #1E3A8A)' },
           { key: 'description', label: 'Description', type: 'textarea' },
@@ -680,6 +820,16 @@ export function InventoryPage({
         onClose={() => setEditProd(null)}
         onSave={saveProd}
       />
+      <SellingSizes
+        product={sizesProd}
+        units={meta.units}
+        onClose={() => setSizesProd(null)}
+        onSaved={() => {
+          setSizesProd(null);
+          loadAll();
+        }}
+      />
+      <ImportProducts open={importOpen} onClose={() => setImportOpen(false)} branchId={targetBranchId} branchPicker={branchPicker} onDone={loadAll} />
       <ConfirmRemoveModal
         open={Boolean(removeProd)}
         name={String(removeProd?.name || '')}

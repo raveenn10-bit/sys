@@ -3,6 +3,7 @@ import { Plus, Landmark, TrendingUp, TrendingDown } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDateLK, formatLkr } from '../lib/format';
 import { Badge, Button, Card, Modal, useToast } from '../components/ui';
+import { useWriteBranch } from '../components/BranchPicker';
 import type { BranchSummary } from '../components/Layout';
 
 export function AccountingPage({ selectedBranchId, branches }: { selectedBranchId: string; branches: BranchSummary[] }) {
@@ -13,7 +14,10 @@ export function AccountingPage({ selectedBranchId, branches }: { selectedBranchI
   const [catId, setCatId] = useState('expcat_elec');
   const { pushToast } = useToast();
 
-  const branchId = selectedBranchId === 'ALL' ? branches[0]?.id || 'br_waikkala' : selectedBranchId;
+  const { branchId, picker } = useWriteBranch(selectedBranchId, branches);
+  const [expDate, setExpDate] = useState('');
+  const [method, setMethod] = useState('CASH');
+  const [busy, setBusy] = useState(false);
 
   async function load() {
     try {
@@ -30,6 +34,8 @@ export function AccountingPage({ selectedBranchId, branches }: { selectedBranchI
 
   async function handleAddExpense(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
+    setBusy(true);
     try {
       await apiFetch('/api/accounting/expenses', {
         method: 'POST',
@@ -38,7 +44,8 @@ export function AccountingPage({ selectedBranchId, branches }: { selectedBranchI
           category_id: catId,
           title,
           amount_cents: Math.round(Number(amountLkr) * 100),
-          payment_method: 'CASH',
+          payment_method: method,
+          expense_date: expDate || undefined,
         }),
       });
       pushToast({ type: 'success', title: 'Operating Expense Recorded' });
@@ -48,6 +55,8 @@ export function AccountingPage({ selectedBranchId, branches }: { selectedBranchI
       load();
     } catch (err) {
       pushToast({ type: 'error', title: 'Expense Failed', description: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -141,14 +150,27 @@ export function AccountingPage({ selectedBranchId, branches }: { selectedBranchI
 
       <Modal open={expOpen} onClose={() => setExpOpen(false)} title="Record Operating Expense">
         <form onSubmit={handleAddExpense} className="space-y-4 text-xs">
+          {picker}
           <select value={catId} onChange={(e) => setCatId(e.target.value)} className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
             {categories.map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>)}
           </select>
           <input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Expense description" className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700" />
-          <input type="number" step="0.01" required value={amountLkr} onChange={(e) => setAmountLkr(e.target.value)} placeholder="Amount (LKR)" className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+          <input type="number" step="0.01" min="0.01" required value={amountLkr} onChange={(e) => setAmountLkr(e.target.value)} placeholder="Amount (LKR)" className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+          <div className="grid grid-cols-2 gap-3">
+            <label className="font-semibold">Date (empty = today)<input type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700" /></label>
+            <label className="font-semibold">
+              Paid by
+              <select value={method} onChange={(e) => setMethod(e.target.value)} className="mt-1 w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700">
+                <option value="CASH">Cash</option>
+                <option value="BANK_TRANSFER">Bank transfer</option>
+                <option value="CARD">Card</option>
+                <option value="CHEQUE">Cheque</option>
+              </select>
+            </label>
+          </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setExpOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="gold">Save Expense</Button>
+            <Button type="submit" variant="gold" disabled={busy}>{busy ? 'Saving…' : 'Save Expense'}</Button>
           </div>
         </form>
       </Modal>

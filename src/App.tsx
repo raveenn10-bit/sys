@@ -1,7 +1,7 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRecovery } from './lib/chunk-recovery';
-import { apiFetch, getAuthToken, getOfflineQueue, setAuthToken, syncOfflineQueue } from './lib/api';
+import { ApiError, apiFetch, getAuthToken, getOfflineQueue, setAuthToken, syncOfflineQueue } from './lib/api';
 import { Layout, canSeePage, type BranchSummary, type NavPage, type UserProfile } from './components/Layout';
 import { Skeleton, ToastProvider, useToast } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
@@ -62,6 +62,30 @@ function AppShell() {
     localStorage.setItem('spc_lang', lang);
   }, [lang]);
 
+  const USER_KEY = 'spc_user_profile';
+  const BRANCH_KEY = 'spc_branches';
+  const endSession = () => {
+    setAuthToken(null);
+    localStorage.removeItem(USER_KEY);
+    localStorage.removeItem(BRANCH_KEY);
+    setUser(null);
+    // Products (with cost) and customers cached for offline use must not stay for the next person on this computer
+    void caches?.keys().then((keys) =>
+      keys.forEach(async (k) => {
+        const c = await caches.open(k);
+        for (const r of await c.keys()) if (new URL(r.url).pathname.startsWith('/api/')) await c.delete(r);
+      })
+    );
+  };
+  useEffect(() => {
+    const onExpired = () => {
+      endSession();
+      pushToast({ type: 'warning', title: 'Please sign in again', description: 'Your session ended. Saved bills are kept.' });
+    };
+    window.addEventListener('spc:session-expired', onExpired);
+    return () => window.removeEventListener('spc:session-expired', onExpired);
+  }, []);
+
   async function loadBranding() {
     try {
       const res = await apiFetch<{ branding: typeof branding }>('/api/settings/public-branding');
@@ -74,6 +98,7 @@ function AppShell() {
   async function loadBranches(u: UserProfile) {
     const res = await apiFetch<{ branches: BranchSummary[] }>('/api/branches');
     setBranches(res.branches);
+    localStorage.setItem(BRANCH_KEY, JSON.stringify(res.branches));
     if (!u.can_access_all_branches && res.branches.length > 0) {
       setSelectedBranchId(res.branches[0].id);
     } else if (u.can_access_all_branches) {
@@ -81,12 +106,12 @@ function AppShell() {
     }
   }
 
-  async function handleSyncNow() {
+  async function handleSyncNow(silent = false) {
     if (!navigator.onLine) {
-      pushToast({ type: 'warning', title: 'Still Offline', description: 'Will auto-sync when internet returns' });
+      if (!silent) pushToast({ type: 'warning', title: 'Still Offline', description: 'Will auto-sync when internet returns' });
       return;
     }
-    const res = await syncOfflineQueue();
+    const res = await syncOfflineQueue(!silent);
     setPendingSyncCount(getOfflineQueue().length);
     if (res.synced > 0) {
       pushToast({ type: 'success', title: `Synced ${res.synced} Offline Invoice(s)` });
@@ -99,12 +124,17 @@ function AppShell() {
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      handleSyncNow();
+      handleSyncNow(true);
     };
+    // Internet can come back without an 'online' event (router up, line down), so waiting bills are retried
+    const timer = window.setInterval(() => {
+      if (getAuthToken() && getOfflineQueue().some((q) => q.status === 'PENDING')) handleSyncNow(true);
+    }, 30_000);
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
@@ -117,10 +147,23 @@ function AppShell() {
         try {
           const me = await apiFetch<{ user: UserProfile }>('/api/auth/me');
           setUser(me.user);
+          localStorage.setItem(USER_KEY, JSON.stringify(me.user));
           await loadBranches(me.user);
+          handleSyncNow(true);
           if (me.user.role_slug === 'cashier' && !pageFromHash()) setActivePage('pos');
-        } catch {
-          setAuthToken(null);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) endSession();
+          else {
+            // Offline or server problem: keep the till signed in with the last known profile
+            const saved = localStorage.getItem(USER_KEY);
+            const savedBranches = JSON.parse(localStorage.getItem(BRANCH_KEY) || '[]') as BranchSummary[];
+            if (saved) {
+              const u = JSON.parse(saved) as UserProfile;
+              setUser(u);
+              setBranches(savedBranches);
+              if (!u.can_access_all_branches && savedBranches[0]) setSelectedBranchId(savedBranches[0].id);
+            }
+          }
         }
       }
       setBooting(false);
@@ -133,8 +176,7 @@ function AppShell() {
     } catch {
       // ignore
     }
-    setAuthToken(null);
-    setUser(null);
+    endSession();
   }
 
   if (booting) {
@@ -156,7 +198,9 @@ function AppShell() {
         branding={branding}
         onSuccess={async (u) => {
           setUser(u);
+          localStorage.setItem(USER_KEY, JSON.stringify(u));
           await loadBranches(u);
+          handleSyncNow(true);
           setActivePage(u.role_slug === 'cashier' ? 'pos' : 'dashboard');
         }}
       />
@@ -178,7 +222,7 @@ function AppShell() {
       onToggleLang={() => setLang((l) => (l === 'en' ? 'si' : 'en'))}
       isOnline={isOnline}
       pendingSyncCount={pendingSyncCount}
-      onSyncNow={handleSyncNow}
+      onSyncNow={() => handleSyncNow()}
       onLogout={handleLogout}
     >
       {!canSeePage(user, activePage) ? (
@@ -193,13 +237,14 @@ function AppShell() {
             branches={branches}
             branding={branding}
             isOnline={isOnline}
+            user={user}
             onQueueChange={() => setPendingSyncCount(getOfflineQueue().length)}
           />
         )}
         {activePage === 'reports' && <ReportsPage selectedBranchId={selectedBranchId} branding={branding} />}
         {activePage === 'inventory' && <InventoryPage selectedBranchId={selectedBranchId} branches={branches} user={user} />}
         {activePage === 'transfers' && <TransfersPage selectedBranchId={selectedBranchId} branches={branches} />}
-        {activePage === 'customers' && <CustomersPage selectedBranchId={selectedBranchId} branches={branches} />}
+        {activePage === 'customers' && <CustomersPage selectedBranchId={selectedBranchId} branches={branches} user={user} branding={branding} />}
         {activePage === 'suppliers' && <SuppliersPage selectedBranchId={selectedBranchId} branches={branches} />}
         {activePage === 'accounting' && <AccountingPage selectedBranchId={selectedBranchId} branches={branches} />}
         {activePage === 'loyalty' && <LoyaltyPage />}

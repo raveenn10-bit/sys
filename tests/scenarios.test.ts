@@ -388,7 +388,9 @@ describe('Scenario J: owner sees each branch and the total', () => {
     let sum = 0;
     for (const b of branches) sum += await get(b.id);
     expect(await get('ALL')).toBe(sum);
-    expect(await get(WK)).toBe(160000 + 0);
+    expect(await get(WK)).toBe(160000);
+    // The branch offered first for new bills must be a real shop, never the demo warehouse
+    expect(branches[0].id).toBe(WK);
   });
 });
 

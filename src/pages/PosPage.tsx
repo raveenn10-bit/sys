@@ -16,8 +16,11 @@ import {
   Plus,
 } from 'lucide-react';
 import {
+  NetworkError,
   apiFetch,
   createIdempotencyKey,
+  getOfflineQueue,
+  removeQueuedInvoice,
   deleteLocalDraftBill,
   enqueueOfflineInvoice,
   getLocalDraftBills,
@@ -26,7 +29,10 @@ import {
 import { formatDateTimeLK, formatLkr, formatQtyMilli } from '../lib/format';
 import { Badge, Button, Card, Modal, useToast } from '../components/ui';
 import { InvoicePrintModal, type PrintableInvoiceData } from '../components/InvoicePrintModal';
-import type { BranchSummary } from '../components/Layout';
+import { useWriteBranch } from '../components/BranchPicker';
+import { ReturnModal } from '../components/ReturnModal';
+import { ShiftBar } from '../components/ShiftBar';
+import type { BranchSummary, UserProfile } from '../components/Layout';
 
 interface SellingUnit {
   id: string;
@@ -36,6 +42,7 @@ interface SellingUnit {
   retail_cents: number;
   wholesale_cents: number;
   mrp_cents: number;
+  barcode?: string | null;
 }
 
 interface ProductItem {
@@ -76,15 +83,23 @@ export function PosPage({
   branches,
   branding,
   isOnline,
+  user,
   onQueueChange,
 }: {
   selectedBranchId: string;
   branches: BranchSummary[];
   branding: { name: string; phone: string; logo_url?: string | null; invoice_footer?: string };
   isOnline: boolean;
+  user: UserProfile;
   onQueueChange: () => void;
 }) {
-  const activeBranchId = selectedBranchId === 'ALL' ? branches[0]?.id || 'br_waikkala' : selectedBranchId;
+  const { branchId: activeBranchId, picker: branchPicker } = useWriteBranch(selectedBranchId, branches);
+  const canOverridePrice = user.role_slug === 'super_admin' || Boolean(user.permissions.pos?.includes('approve'));
+  const [taxBps, setTaxBps] = useState(0);
+  const [returnInvoiceId, setReturnInvoiceId] = useState<string | null>(null);
+  const [shiftTick, setShiftTick] = useState(0);
+  // One key per bill: pressing Finalize again after an error can never create a second invoice
+  const billKey = useRef<string | null>(null);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [customers, setCustomers] = useState<Record<string, unknown>[]>([]);
   const [invoices, setInvoices] = useState<Record<string, unknown>[]>([]);
@@ -102,6 +117,7 @@ export function PosPage({
   const [loyaltyPhone, setLoyaltyPhone] = useState('');
   const [loyaltyBalance, setLoyaltyBalance] = useState<number | null>(null);
   const [loyaltyRedeemPts, setLoyaltyRedeemPts] = useState(0);
+  const [loyaltyRate, setLoyaltyRate] = useState(100);
 
   // Fractional / Unit Selector Modal
   const [unitModalProd, setUnitModalProd] = useState<ProductItem | null>(null);
@@ -134,33 +150,72 @@ export function PosPage({
       setProducts(pRes.products);
       setCustomers(cRes.customers);
       setInvoices(iRes.invoices);
+    } catch (err) {
+      if (!(err instanceof NetworkError)) pushToast({ type: 'error', title: 'Could not load products', description: err instanceof Error ? err.message : '' });
+    }
+  }
+
+  async function loadInvoices(q = '') {
+    try {
+      const r = await apiFetch<{ invoices: Record<string, unknown>[] }>(`/api/pos/invoices?branch_id=${encodeURIComponent(activeBranchId)}&q=${encodeURIComponent(q)}`);
+      setInvoices(r.invoices);
     } catch {
-      // Offline cache fallback handled by SW
+      // the list keeps its last content
     }
   }
 
   useEffect(() => {
-    loadPosData();
+    if (activeBranchId) loadPosData();
   }, [activeBranchId]);
+  useEffect(() => {
+    apiFetch<{ settings: { tax_enabled: number; tax_rate_bps: number } }>('/api/settings')
+      .then((r) => setTaxBps(Number(r.settings.tax_enabled) === 1 ? Number(r.settings.tax_rate_bps) : 0))
+      .catch(() => undefined);
+  }, []);
 
-  function priceForTier(p: ProductItem, su: SellingUnit | null): number {
+  function priceForTier(p: ProductItem, su: SellingUnit | null, tier = priceTier): number {
     if (su) {
-      return priceTier === 'WHOLESALE' ? su.wholesale_cents : priceTier === 'MRP' ? su.mrp_cents : su.retail_cents;
+      return tier === 'WHOLESALE' ? su.wholesale_cents : tier === 'MRP' ? su.mrp_cents : su.retail_cents;
     }
-    return priceTier === 'WHOLESALE'
+    return tier === 'WHOLESALE'
       ? p.default_wholesale_cents
-      : priceTier === 'MRP'
+      : tier === 'MRP'
         ? p.default_mrp_cents
         : p.default_retail_cents;
   }
 
+  function changeTier(tier: typeof priceTier) {
+    setPriceTier(tier);
+    // Items already on the bill follow the new price list (prices typed by a manager stay)
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.unitPriceCents !== priceForTier(l.product, l.sellingUnit)) return l;
+        return { ...l, unitPriceCents: priceForTier(l.product, l.sellingUnit, tier) || l.unitPriceCents };
+      })
+    );
+  }
+
+  function resetBill() {
+    billKey.current = null;
+    setCart([]);
+    setTenderedLkr('');
+    setSplitSecondMethod('NONE');
+    setSplitSecondLkr('');
+    setInvDiscVal(0);
+    setLoyaltyRedeemPts(0);
+    setLoyaltyPhone('');
+    setLoyaltyBalance(null);
+    setPayMethod('CASH');
+    setCustomerId('cust_walkin');
+  }
+
   function addProductToCart(p: ProductItem, su: SellingUnit | null = null, qty = 1, isCustomFractional = false) {
-    if (!su && !isCustomFractional && p.selling_units.length > 0) {
+    if (!su && !isCustomFractional && (p.selling_units.length > 0 || p.allow_custom_qty === 1)) {
       setUnitModalProd(p);
       setCustomQtyStr('');
       return;
     }
-    const key = `${p.id}::${su ? su.id : isCustomFractional ? 'custom_' + qty : 'base'}`;
+    const key = `${p.id}::${su ? su.id : isCustomFractional ? 'custom' : 'base'}`;
     const unitPriceCents = priceForTier(p, su);
     if (unitPriceCents <= 0) {
       pushToast({ type: 'warning', title: 'Price not set', description: `Set a price for ${p.name} in Inventory → Price first.` });
@@ -180,12 +235,22 @@ export function PosPage({
 
   function handleBarcodeScan(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key !== 'Enter' || !search.trim()) return;
-    const match = products.find(
-      (p) => p.barcode === search.trim() || p.sku.toLowerCase() === search.trim().toLowerCase()
-    );
+    const code = search.trim().toLowerCase();
+    // A size can have its own barcode (e.g. the 250ml bottle): scanning it adds exactly that size
+    for (const p of products) {
+      const su = p.selling_units.find((u) => u.barcode && u.barcode.toLowerCase() === code);
+      if (su) {
+        addProductToCart(p, su);
+        setSearch('');
+        return;
+      }
+    }
+    const match = products.find((p) => (p.barcode || '').toLowerCase() === code || p.sku.toLowerCase() === code);
     if (match) {
       addProductToCart(match);
       setSearch('');
+    } else if (filteredProducts.length === 0) {
+      pushToast({ type: 'warning', title: 'Product not found', description: search.trim() });
     }
   }
 
@@ -195,7 +260,7 @@ export function PosPage({
     const gross = Math.round((qtyMilli * l.unitPriceCents) / 1000);
     const disc =
       l.discountType === 'PERCENT'
-        ? Math.round((gross * Math.round(l.discountInput * 100)) / 10000)
+        ? Math.round((gross * Math.min(10000, Math.round(l.discountInput * 100))) / 10000)
         : Math.min(gross, Math.round(l.discountInput * 100));
     return { gross, disc, net: Math.max(0, gross - disc) };
   });
@@ -205,19 +270,26 @@ export function PosPage({
   const afterItemDisc = subtotalCents - itemDiscCents;
   const invDiscCents =
     invDiscType === 'PERCENT'
-      ? Math.round((afterItemDisc * Math.round(invDiscVal * 100)) / 10000)
+      ? Math.round((afterItemDisc * Math.min(10000, Math.round(invDiscVal * 100))) / 10000)
       : Math.min(afterItemDisc, Math.round(invDiscVal * 100));
-  const loyaltyDiscCents = loyaltyRedeemPts * 100;
-  const grandTotalCents = Math.max(0, afterItemDisc - invDiscCents - loyaltyDiscCents);
+  const taxCents = Math.round(((afterItemDisc - invDiscCents) * taxBps) / 10000);
+  const loyaltyDiscCents = Math.min(afterItemDisc - invDiscCents + taxCents, loyaltyRedeemPts * loyaltyRate);
+  const grandTotalCents = afterItemDisc - invDiscCents + taxCents - loyaltyDiscCents;
 
-  const primaryTenderCents = tenderedLkr ? Math.round(Number(tenderedLkr) * 100) : payMethod === 'CREDIT' ? 0 : grandTotalCents;
+  const splitCents = splitSecondMethod !== 'NONE' && splitSecondMethod !== 'CREDIT' && splitSecondLkr ? Math.round(Number(splitSecondLkr) * 100) : 0;
+  // Left empty, the first amount is whatever the second payment does not cover
+  const primaryTenderCents =
+    payMethod === 'CREDIT' ? 0 : tenderedLkr !== '' ? Math.round(Number(tenderedLkr) * 100) : Math.max(0, grandTotalCents - (splitSecondMethod !== 'NONE' && splitSecondLkr ? Math.round(Number(splitSecondLkr) * 100) : splitCents));
   const secondTenderCents = splitSecondMethod !== 'NONE' && splitSecondLkr ? Math.round(Number(splitSecondLkr) * 100) : 0;
-  const changeCents = Math.max(0, primaryTenderCents + secondTenderCents - grandTotalCents);
+  const paidNowCents = primaryTenderCents + (payMethod === 'CREDIT' ? 0 : splitCents);
+  const changeCents = Math.max(0, paidNowCents - grandTotalCents);
+  const creditCents = Math.max(0, grandTotalCents - paidNowCents);
 
   async function lookupLoyalty() {
     if (!loyaltyPhone.trim()) return;
     try {
-      const res = await apiFetch<{ account: { points_balance: number } | null }>(`/api/loyalty/lookup/${encodeURIComponent(loyaltyPhone.trim())}`);
+      const res = await apiFetch<{ account: { points_balance: number } | null; config: { redeemCentsPerPoint: number } }>(`/api/loyalty/lookup/${encodeURIComponent(loyaltyPhone.trim())}`);
+      setLoyaltyRate(res.config.redeemCentsPerPoint);
       if (res.account) {
         setLoyaltyBalance(res.account.points_balance);
         pushToast({ type: 'info', title: 'Loyalty Account Found', description: `${res.account.points_balance} active points available` });
@@ -231,14 +303,19 @@ export function PosPage({
   }
 
   async function handleCheckout() {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || submitting) return;
+    if (creditCents > 0 && customerId === 'cust_walkin') {
+      pushToast({ type: 'warning', title: `${formatLkr(creditCents)} is not paid`, description: 'Enter the full amount, or choose a registered customer to sell on credit.' });
+      return;
+    }
     setSubmitting(true);
-    const idempotencyKey = createIdempotencyKey('pos');
+    billKey.current ??= createIdempotencyKey('pos');
+    const idempotencyKey = billKey.current;
 
     const payments: Array<{ method: string; amount_cents: number }> = [
-      { method: payMethod, amount_cents: payMethod === 'CREDIT' ? grandTotalCents : primaryTenderCents },
+      { method: payMethod, amount_cents: payMethod === 'CREDIT' ? creditCents : primaryTenderCents },
     ];
-    if (splitSecondMethod !== 'NONE' && secondTenderCents > 0) {
+    if (payMethod !== 'CREDIT' && splitSecondMethod !== 'NONE' && secondTenderCents > 0) {
       payments.push({ method: splitSecondMethod, amount_cents: secondTenderCents });
     }
 
@@ -253,27 +330,30 @@ export function PosPage({
         custom_base_qty_milli: l.isCustomFractional ? Math.round(l.qty * 1000) : undefined,
         unit_price_cents: l.unitPriceCents,
         discount_type: l.discountType,
-        discount_value: l.discountType === 'PERCENT' ? Math.round(l.discountInput * 100) : Math.round(l.discountInput * 100),
+        discount_value: l.discountType === 'PERCENT' ? Math.min(10000, Math.round(l.discountInput * 100)) : Math.round(l.discountInput * 100),
       })),
       invoice_discount_type: invDiscType,
-      invoice_discount_value: Math.round(invDiscVal * 100),
+      invoice_discount_value: invDiscType === 'PERCENT' ? Math.min(10000, Math.round(invDiscVal * 100)) : Math.round(invDiscVal * 100),
       loyalty_phone: loyaltyPhone.trim() || null,
       loyalty_points_to_redeem: loyaltyRedeemPts,
       payments,
       idempotency_key: idempotencyKey,
     };
 
-    if (!isOnline) {
+    const saveOffline = () => {
       enqueueOfflineInvoice(payload);
       onQueueChange();
-      setCart([]);
+      resetBill();
+      pushToast({ type: 'warning', title: 'Bill saved on this computer', description: 'It will be sent by itself when the internet is back. Do not enter it again.' });
+    };
+    if (!isOnline) {
+      saveOffline();
       setSubmitting(false);
-      pushToast({ type: 'warning', title: 'Saved to Offline Queue', description: 'Invoice queued with unique idempotency key for auto-sync.' });
       return;
     }
 
     try {
-      const res = await apiFetch<{ invoice: Record<string, unknown>; items: Record<string, unknown>[] }>('/api/pos/invoices', {
+      const res = await apiFetch<Omit<PrintableInvoiceData, 'branding'>>('/api/pos/invoices', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -282,15 +362,18 @@ export function PosPage({
         title: `Invoice ${String(res.invoice.invoice_number)} Finalized`,
         description: `Total ${formatLkr(Number(res.invoice.total_cents))}`,
       });
-      setPrintData({ invoice: res.invoice, items: res.items, branding });
-      setCart([]);
-      setTenderedLkr('');
-      setSplitSecondLkr('');
-      setInvDiscVal(0);
-      setLoyaltyRedeemPts(0);
-      loadPosData();
+      setPrintData({ ...res, branding });
+      // Update stock on screen from the bill instead of downloading the whole catalogue after every sale
+      const sold = new Map<string, number>();
+      for (const it of res.items) sold.set(String(it.product_id), (sold.get(String(it.product_id)) ?? 0) + Number(it.base_qty_milli));
+      setProducts((prev) => prev.map((p) => (sold.has(p.id) ? { ...p, on_hand_milli: p.on_hand_milli - sold.get(p.id)! } : p)));
+      resetBill();
+      loadInvoices();
+      setShiftTick((t) => t + 1);
     } catch (err) {
-      pushToast({ type: 'error', title: 'Checkout Blocked', description: err instanceof Error ? err.message : 'Error' });
+      // The bill may already be saved on the server, so it is queued under the same key: sent again, never billed twice
+      if (err instanceof NetworkError) saveOffline();
+      else pushToast({ type: 'error', title: 'Checkout Blocked', description: err instanceof Error ? err.message : 'Error' });
     } finally {
       setSubmitting(false);
     }
@@ -303,9 +386,9 @@ export function PosPage({
       label: `Held Bill (${cart.length} items • ${formatLkr(grandTotalCents)})`,
       branchId: activeBranchId,
       createdAt: new Date().toISOString(),
-      data: { cart, customerId, priceTier },
+      data: { cart, customerId, priceTier, invDiscType, invDiscVal, loyaltyPhone },
     });
-    setCart([]);
+    resetBill();
     pushToast({ type: 'info', title: 'Bill Held', description: 'Resume anytime from Held Bills' });
   }
 
@@ -322,13 +405,19 @@ export function PosPage({
     return matchCat && matchQ;
   });
 
-  const heldBills = getLocalDraftBills();
+  const shownProducts = filteredProducts.slice(0, 120);
+  const heldBills = getLocalDraftBills().filter((h) => h.branchId === activeBranchId);
+  const waiting = getOfflineQueue();
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
       {/* Left: Fast Product Grid & Barcode Search */}
       <div id="pos-products" className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0 scroll-mt-20">
         <Card className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {branchPicker}
+            <ShiftBar branchId={activeBranchId} refresh={shiftTick} />
+          </div>
           <div className="flex flex-wrap gap-2 items-center">
             <div className="relative flex-1 min-w-0 basis-full sm:basis-auto sm:min-w-[220px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -347,7 +436,7 @@ export function PosPage({
               {(['RETAIL', 'WHOLESALE', 'MRP'] as const).map((tier) => (
                 <button
                   key={tier}
-                  onClick={() => setPriceTier(tier)}
+                  onClick={() => changeTier(tier)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                     priceTier === tier ? 'bg-navy-900 text-gold-400 dark:bg-gold-500 dark:text-navy-950' : 'text-slate-600 dark:text-slate-300'
                   }`}
@@ -358,9 +447,9 @@ export function PosPage({
             </div>
 
             <Button size="sm" variant="secondary" onClick={() => setHeldModalOpen(true)}>
-              <PlayCircle className="w-4 h-4" /> Held ({heldBills.length})
+              <PlayCircle className="w-4 h-4" /> Held ({heldBills.length}){waiting.length > 0 ? ` • ${waiting.length} unsent` : ''}
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => setHistoryModalOpen(true)}>
+            <Button size="sm" variant="secondary" onClick={() => { setHistoryModalOpen(true); loadInvoices(); }}>
               <Clock className="w-4 h-4" /> History
             </Button>
           </div>
@@ -384,7 +473,7 @@ export function PosPage({
 
         {/* Touch-Friendly Product Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
-          {filteredProducts.map((p) => {
+          {shownProducts.map((p) => {
             const outOfStock = p.on_hand_milli <= 0;
             return (
               <button
@@ -445,12 +534,16 @@ export function PosPage({
             );
           })}
         </div>
+        {filteredProducts.length > shownProducts.length && (
+          <p className="text-center text-xs text-slate-500">Showing {shownProducts.length} of {filteredProducts.length}. Type a name or code, or scan, to find the rest.</p>
+        )}
+        {products.length > 0 && filteredProducts.length === 0 && <p className="py-10 text-center text-sm text-slate-500">No product matches “{search}”.</p>}
       </div>
 
       {/* Right: Billing Cart & Split/Credit/Loyalty Checkout */}
       <Card id="pos-cart" className="order-first lg:order-none lg:col-span-5 xl:col-span-4 p-4 space-y-4 lg:sticky lg:top-20 min-w-0 scroll-mt-20">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display font-bold text-base">Active Bill</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display font-bold text-base whitespace-nowrap">Active Bill</h2>
           <div className="flex gap-1.5">
             <Button
               size="sm"
@@ -463,7 +556,7 @@ export function PosPage({
             <Button size="sm" variant="secondary" onClick={handleHoldBill} disabled={!cart.length}>
               <PauseCircle className="w-3.5 h-3.5" /> Hold
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setCart([])} disabled={!cart.length}>
+            <Button size="sm" variant="ghost" onClick={resetBill} disabled={!cart.length}>
               Clear
             </Button>
           </div>
@@ -489,7 +582,7 @@ export function PosPage({
               value={loyaltyPhone}
               onChange={(e) => setLoyaltyPhone(e.target.value)}
               placeholder="Loyalty Phone (e.g. 0774561234)"
-              className="flex-1 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-700 text-xs"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-700 text-xs"
             />
             <Button size="sm" variant="secondary" onClick={lookupLoyalty}>
               <Award className="w-3.5 h-3.5 text-gold-500" /> Check
@@ -522,12 +615,30 @@ export function PosPage({
                   <div className="min-w-0">
                     <div className="text-xs font-bold truncate">{l.product.name}</div>
                     <div className="text-[10px] text-slate-500">
-                      {l.sellingUnit ? l.sellingUnit.label : `${l.qty} ${l.product.base_unit_code}`} • {formatLkr(l.unitPriceCents)}
+                      {l.sellingUnit ? l.sellingUnit.label : `${l.qty} ${l.product.base_unit_code}`} •{' '}
+                      {canOverridePrice ? (
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          aria-label={`Unit price of ${l.product.name}`}
+                          defaultValue={(l.unitPriceCents / 100).toFixed(2)}
+                          key={`${l.key}_${l.unitPriceCents}`}
+                          onBlur={(e) => {
+                            const v = Math.round(Number(e.target.value) * 100);
+                            if (v > 0) setCart((prev) => prev.map((x) => (x.key === l.key ? { ...x, unitPriceCents: v } : x)));
+                          }}
+                          className="w-20 px-1.5 py-0.5 rounded border border-slate-200 dark:border-navy-700 bg-transparent font-mono text-[11px]"
+                        />
+                      ) : (
+                        formatLkr(l.unitPriceCents)
+                      )}
                     </div>
                   </div>
                   <button
                     onClick={() => setCart((prev) => prev.filter((x) => x.key !== l.key))}
-                    className="text-slate-400 hover:text-red-500"
+                    aria-label={`Remove ${l.product.name}`}
+                    className="p-1.5 -m-1.5 text-slate-400 hover:text-red-500"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -536,11 +647,12 @@ export function PosPage({
                   <div className="flex items-center gap-1">
                     <input
                       type="number"
-                      step="any"
-                      min="0.01"
-                      value={l.qty}
+                      step={l.product.allow_fractional === 1 || l.product.allow_custom_qty === 1 ? 'any' : 1}
+                      min={l.product.allow_fractional === 1 || l.product.allow_custom_qty === 1 ? '0.001' : 1}
+                      aria-label={`Quantity of ${l.product.name}`}
+                      value={l.qty || ''}
                       onChange={(e) => {
-                        const v = Math.max(0.01, Number(e.target.value));
+                        const v = Math.max(0, Number(e.target.value));
                         setCart((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: v } : x)));
                       }}
                       className="w-16 px-2 py-1 rounded-lg bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-700 font-mono text-xs"
@@ -597,6 +709,12 @@ export function PosPage({
             </div>
           </div>
 
+          {taxCents > 0 && (
+            <div className="flex justify-between text-slate-500">
+              <span>Tax ({taxBps / 100}%)</span>
+              <span className="font-mono">{formatLkr(taxCents)}</span>
+            </div>
+          )}
           <div className="flex justify-between font-display text-lg font-bold text-navy-900 dark:text-gold-400 pt-1">
             <span>TOTAL</span>
             <span>{formatLkr(grandTotalCents)}</span>
@@ -625,7 +743,9 @@ export function PosPage({
                 type="number"
                 value={tenderedLkr}
                 onChange={(e) => setTenderedLkr(e.target.value)}
-                placeholder={`Tendered (${(grandTotalCents / 100).toFixed(2)})`}
+                placeholder={`Tendered (${(primaryTenderCents / 100).toFixed(2)})`}
+                aria-label="Amount received"
+                min={0}
                 className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-700 font-mono text-xs"
               />
               <select
@@ -641,7 +761,7 @@ export function PosPage({
             </div>
           )}
 
-          {splitSecondMethod !== 'NONE' && (
+          {splitSecondMethod !== 'NONE' && payMethod !== 'CREDIT' && (
             <input
               type="number"
               value={splitSecondLkr}
@@ -658,7 +778,14 @@ export function PosPage({
             </div>
           )}
 
-          <Button variant="gold" size="lg" className="w-full" disabled={cart.length === 0 || submitting} onClick={handleCheckout}>
+          {creditCents > 0 && cart.length > 0 && (
+            <div className="flex justify-between px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-xs font-bold">
+              <span>On credit:</span>
+              <span>{formatLkr(creditCents)}</span>
+            </div>
+          )}
+
+          <Button variant="gold" size="lg" className="w-full" disabled={cart.length === 0 || submitting || cart.some((l) => l.qty <= 0)} onClick={handleCheckout}>
             <CheckCircle2 className="w-4 h-4" /> {submitting ? 'Finalizing…' : `Finalize & Print (${formatLkr(grandTotalCents)})`}
           </Button>
         </div>
@@ -690,6 +817,15 @@ export function PosPage({
 
             {unitModalProd.allow_custom_qty === 1 && (
               <div className="pt-4 border-t border-slate-200 dark:border-navy-700">
+                {['L', 'kg'].includes(unitModalProd.base_unit_code) && (
+                  <div className="flex flex-wrap gap-1.5 mb-3">
+                    {[0.25, 0.5, 0.75, 1, 4, 5, 10, 20].map((q) => (
+                      <Button key={q} size="sm" variant="secondary" onClick={() => addProductToCart(unitModalProd, null, q, true)}>
+                        {q < 1 ? `${q * 1000}${unitModalProd.base_unit_code === 'L' ? 'ml' : 'g'}` : `${q}${unitModalProd.base_unit_code}`}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 <label className="block text-xs font-bold mb-2">
                   Custom Fractional Quantity ({unitModalProd.base_unit_code}) — e.g. 350 ml, 1.25 L, 2.75 kg, 3.5 m
                 </label>
@@ -705,7 +841,7 @@ export function PosPage({
                   />
                   <Button
                     variant="gold"
-                    disabled={!Number(customQtyStr)}
+                    disabled={!(Number(customQtyStr) > 0)}
                     onClick={() => addProductToCart(unitModalProd, null, Number(customQtyStr), true)}
                   >
                     Add Custom Qty
@@ -719,6 +855,34 @@ export function PosPage({
 
       {/* Held Bills Modal */}
       <Modal open={heldModalOpen} onClose={() => setHeldModalOpen(false)} title="Held Bills" subtitle="Resume or discard parked transactions">
+        {waiting.length > 0 && (
+          <div className="mb-4 space-y-2">
+            <div className="text-xs font-bold">Bills not sent to the server yet</div>
+            {waiting.map((w) => (
+              <div key={w.idempotency_key} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-amber-300 dark:border-amber-700 text-xs">
+                <div className="min-w-0">
+                  <div className="font-bold">{formatDateTimeLK(w.created_at)} • {(w.payload.items as unknown[]).length} items</div>
+                  <div className="text-slate-500">{w.status === 'CONFLICT' ? `Refused: ${w.error}` : 'Waiting for internet'}</div>
+                </div>
+                {w.status === 'CONFLICT' && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => {
+                      if (!window.confirm('Delete this unsent bill? The sale will not be recorded.')) return;
+                      removeQueuedInvoice(w.idempotency_key);
+                      onQueueChange();
+                      setHeldModalOpen(false);
+                    }}
+                  >
+                    Delete
+                  </Button>
+                )}
+              </div>
+            ))}
+            <p className="text-[11px] text-slate-500">Fix the reason (stock, price or credit), then press the sync button at the top to send again.</p>
+          </div>
+        )}
         {heldBills.length === 0 ? (
           <p className="text-sm text-slate-500 py-6 text-center">No held bills at the moment.</p>
         ) : (
@@ -734,8 +898,16 @@ export function PosPage({
                     size="sm"
                     variant="gold"
                     onClick={() => {
-                      const saved = h.data as { cart: CartLine[]; customerId: string; priceTier: 'RETAIL' | 'WHOLESALE' | 'MRP' };
+                      const saved = h.data as { cart: CartLine[]; customerId: string; priceTier: 'RETAIL' | 'WHOLESALE' | 'MRP'; invDiscType?: 'FIXED' | 'PERCENT'; invDiscVal?: number; loyaltyPhone?: string };
+                      if (cart.length) {
+                        pushToast({ type: 'warning', title: 'Finish or hold the current bill first' });
+                        return;
+                      }
+                      resetBill();
                       setCart(saved.cart);
+                      setInvDiscType(saved.invDiscType ?? 'FIXED');
+                      setInvDiscVal(saved.invDiscVal ?? 0);
+                      setLoyaltyPhone(saved.loyaltyPhone ?? '');
                       setCustomerId(saved.customerId);
                       setPriceTier(saved.priceTier);
                       deleteLocalDraftBill(h.id);
@@ -763,6 +935,12 @@ export function PosPage({
 
       {/* Invoice History & Reprint / Return Modal */}
       <Modal open={historyModalOpen} onClose={() => setHistoryModalOpen(false)} title="Recent POS Invoices" maxWidth="max-w-4xl">
+        <input
+          onChange={(e) => loadInvoices(e.target.value)}
+          placeholder="Search invoice number, customer or phone"
+          aria-label="Search invoices"
+          className="w-full mb-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-navy-700 bg-slate-50 dark:bg-navy-950 text-sm"
+        />
         <div className="space-y-2 max-h-[60vh] overflow-y-auto">
           {invoices.map((inv) => (
             <div key={String(inv.id)} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs">
@@ -778,47 +956,38 @@ export function PosPage({
                   size="sm"
                   variant="secondary"
                   onClick={async () => {
-                    const detail = await apiFetch<{ invoice: Record<string, unknown>; items: Record<string, unknown>[] }>(
-                      `/api/pos/invoices/${String(inv.id)}`
-                    );
-                    setPrintData({ invoice: detail.invoice, items: detail.items, branding });
+                    try {
+                      const detail = await apiFetch<Omit<PrintableInvoiceData, 'branding'>>(`/api/pos/invoices/${String(inv.id)}`);
+                      setPrintData({ ...detail, branding });
+                    } catch (err) {
+                      pushToast({ type: 'error', title: 'Could not open invoice', description: err instanceof Error ? err.message : '' });
+                    }
                   }}
                 >
                   <Printer className="w-3.5 h-3.5" /> Reprint
                 </Button>
-                {inv.status === 'COMPLETED' && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    title="Full Cash Return"
-                    onClick={async () => {
-                      const detail = await apiFetch<{ items: Record<string, unknown>[] }>(`/api/pos/invoices/${String(inv.id)}`);
-                      if (!detail.items.length) return;
-                      await apiFetch('/api/pos/returns', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          invoice_id: inv.id,
-                          refund_method: 'CASH',
-                          reason: 'Customer POS return',
-                          items: detail.items.map((it) => ({
-                            invoice_item_id: it.id,
-                            return_base_qty_milli: Number(it.base_qty_milli),
-                            restock_condition: 'GOOD',
-                          })),
-                        }),
-                      });
-                      pushToast({ type: 'success', title: 'Sales Return Processed', description: 'Stock, COGS & loyalty points reversed.' });
-                      loadPosData();
-                    }}
-                  >
+                {inv.status !== 'COMPLETED' && <Badge tone="danger">{inv.status === 'RETURNED' ? 'RETURNED' : 'PART RETURNED'}</Badge>}
+                {(inv.status === 'COMPLETED' || inv.status === 'PARTIALLY_RETURNED') && (
+                  <Button size="sm" variant="ghost" onClick={() => setReturnInvoiceId(String(inv.id))}>
                     <RotateCcw className="w-3.5 h-3.5" /> Return
                   </Button>
                 )}
               </div>
             </div>
           ))}
+          {invoices.length === 0 && <p className="py-6 text-center text-sm text-slate-500">No invoices found.</p>}
         </div>
       </Modal>
+
+      <ReturnModal
+        invoiceId={returnInvoiceId}
+        onClose={() => setReturnInvoiceId(null)}
+        onDone={() => {
+          setReturnInvoiceId(null);
+          loadPosData();
+          setShiftTick((t) => t + 1);
+        }}
+      />
 
       <InvoicePrintModal open={Boolean(printData)} onClose={() => setPrintData(null)} data={printData} />
 

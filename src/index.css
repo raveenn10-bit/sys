@@ -53,24 +53,28 @@
 }
 
 /* Print layout isolation for 58mm, 80mm thermal and A4 invoices */
+#print-root { display: none; }
 @media print {
-  body * {
-    visibility: hidden;
-  }
-  #printable-invoice, #printable-invoice * {
-    visibility: visible;
-  }
-  #printable-invoice {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    background: #ffffff !important;
-    color: #000000 !important;
-    box-shadow: none !important;
-    border: none !important;
-  }
+  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; height: auto !important; }
+  body > *:not(#print-root) { display: none !important; }
+  #print-root { display: block !important; }
+  #print-root tr { break-inside: avoid; }
 }
+#print-root #printable-invoice {
+  max-width: none !important;
+  width: 100% !important;
+  box-sizing: border-box;
+  margin: 0;
+  background: #fff !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+/* Thermal heads print pure black only; greys come out faint */
+#print-root:not(.print-A4) #printable-invoice { padding: 2mm 3mm !important; }
+#print-root:not(.print-A4) #printable-invoice, #print-root:not(.print-A4) #printable-invoice * { color: #000 !important; }
+#print-root.print-A4 #printable-invoice { padding: 0 !important; }
+#print-root * { animation: none !important; }
 
 /* ================================================================
    Harsh Apex polish layer — clear edges + smooth motion

@@ -12,13 +12,20 @@ export function setAuthToken(token: string | null): void {
 }
 
 export function createIdempotencyKey(prefix = 'txn'): string {
-  const rand = Math.random().toString(36).slice(2, 10);
+  const rand = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
+  }
+}
+
+/** The request may or may not have reached the server (no internet, timeout). */
+export class NetworkError extends Error {
+  constructor() {
+    super('No connection to the server. Check the internet and try again.');
   }
 }
 
@@ -33,8 +40,14 @@ export async function apiFetch<T = Record<string, unknown>>(
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(path, { ...options, headers });
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(path, { ...options, headers, signal: options.signal ?? AbortSignal.timeout(30_000) });
+    text = await res.text();
+  } catch {
+    throw new NetworkError();
+  }
   let json: Record<string, unknown> = {};
   try {
     json = text ? JSON.parse(text) : {};
@@ -42,6 +55,7 @@ export async function apiFetch<T = Record<string, unknown>>(
     json = { raw: text };
   }
   if (!res.ok) {
+    if (res.status === 401 && token && token === getAuthToken()) window.dispatchEvent(new Event('spc:session-expired'));
     throw new ApiError(res.status, String(json.error || `Request failed (${res.status})`));
   }
   return json as T;
@@ -76,30 +90,41 @@ export function enqueueOfflineInvoice(payload: Record<string, unknown>): QueuedO
   return item;
 }
 
-export async function syncOfflineQueue(): Promise<{ synced: number; conflicts: number }> {
-  const queue = getOfflineQueue();
-  if (!queue.length) return { synced: 0, conflicts: 0 };
-  const remaining: QueuedOfflineInvoice[] = [];
+/** Always re-reads the queue, so a bill saved while a sync is running is never overwritten. */
+function updateQueue(change: (q: QueuedOfflineInvoice[]) => QueuedOfflineInvoice[]): void {
+  localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(change(getOfflineQueue())));
+}
+
+export function removeQueuedInvoice(key: string): void {
+  updateQueue((q) => q.filter((i) => i.idempotency_key !== key));
+}
+
+let syncing: Promise<{ synced: number; conflicts: number }> | null = null;
+/** Sends waiting bills. retryConflicts also re-sends bills the server refused earlier. */
+export function syncOfflineQueue(retryConflicts = false): Promise<{ synced: number; conflicts: number }> {
+  syncing ??= runSync(retryConflicts).finally(() => {
+    syncing = null;
+  });
+  return syncing;
+}
+
+async function runSync(retryConflicts: boolean): Promise<{ synced: number; conflicts: number }> {
   let synced = 0;
   let conflicts = 0;
-
-  for (const item of queue) {
+  for (const item of getOfflineQueue()) {
+    if (item.status === 'CONFLICT' && !retryConflicts) continue;
     try {
-      await apiFetch('/api/pos/invoices', {
-        method: 'POST',
-        body: JSON.stringify({ ...item.payload, idempotency_key: item.idempotency_key }),
-      });
+      await apiFetch('/api/pos/invoices', { method: 'POST', body: JSON.stringify({ ...item.payload, idempotency_key: item.idempotency_key }) });
       synced++;
+      removeQueuedInvoice(item.idempotency_key);
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 409 || err.status === 400 || err.status === 403)) {
+      // Refused by a business rule: keep it for a person to look at. Anything else (offline, signed out, server error) waits.
+      if (err instanceof ApiError && [400, 403, 404, 409].includes(err.status)) {
         conflicts++;
-        remaining.push({ ...item, status: 'CONFLICT', error: err.message });
-      } else {
-        remaining.push(item);
-      }
+        updateQueue((q) => q.map((i) => (i.idempotency_key === item.idempotency_key ? { ...i, status: 'CONFLICT', error: err.message } : i)));
+      } else break;
     }
   }
-  localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
   return { synced, conflicts };
 }
 

@@ -1,19 +1,28 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, CreditCard, MessageCircle, Pencil, Trash2 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
-import { formatLkr } from '../lib/format';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, CreditCard, MessageCircle, Pencil, Trash2, FileText } from 'lucide-react';
+import { apiFetch, createIdempotencyKey } from '../lib/api';
+import { formatDateTimeLK, formatLkr } from '../lib/format';
 import { Badge, Button, Card, ConfirmRemoveModal, EditRecordModal, Modal, useToast } from '../components/ui';
 import type { EditField } from '../components/ui';
-import type { BranchSummary } from '../components/Layout';
+import { useWriteBranch } from '../components/BranchPicker';
+import { printElement } from '../lib/print';
+import type { BranchSummary, UserProfile } from '../components/Layout';
 
-export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId: string; branches: BranchSummary[] }) {
+type Rec = Record<string, unknown>;
+
+export function CustomersPage({ selectedBranchId, branches, user, branding }: { selectedBranchId: string; branches: BranchSummary[]; user: UserProfile; branding: { name: string; phone: string } }) {
+  const can = (a: string) => user.role_slug === 'super_admin' || Boolean(user.permissions.customers?.includes(a as never));
+  const [statement, setStatement] = useState<{ customer: Rec; invoices: Rec[]; payments: Rec[]; returns: Rec[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState('');
+  const payKey = useRef('');
   const [customers, setCustomers] = useState<Record<string, unknown>[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [payCustomer, setPayCustomer] = useState<Record<string, unknown> | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [type, setType] = useState<'RETAIL' | 'WHOLESALE' | 'CONTRACTOR' | 'SPECIAL'>('WHOLESALE');
-  const [creditLimitLkr, setCreditLimitLkr] = useState('250000');
+  const [creditLimitLkr, setCreditLimitLkr] = useState('');
   const [creditDays, setCreditDays] = useState('30');
   const [payAmountLkr, setPayAmountLkr] = useState('');
   const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'CHEQUE'>('CASH');
@@ -41,12 +50,32 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
     }
   }
 
-  const branchId = selectedBranchId === 'ALL' ? branches[0]?.id || 'br_waikkala' : selectedBranchId;
+  const { branchId, picker } = useWriteBranch(selectedBranchId, branches);
 
   async function load() {
-    const res = await apiFetch<{ customers: Record<string, unknown>[] }>('/api/customers');
-    setCustomers(res.customers);
+    try {
+      const res = await apiFetch<{ customers: Record<string, unknown>[] }>('/api/customers');
+      setCustomers(res.customers);
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Could not load customers', description: err instanceof Error ? err.message : '' });
+    }
   }
+  async function openStatement(c: Rec) {
+    try {
+      setStatement(await apiFetch(`/api/customers/${String(c.id)}/statement`));
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Could not open statement', description: err instanceof Error ? err.message : '' });
+    }
+  }
+  const q = search.trim().toLowerCase();
+  const shown = customers.filter((c) => !q || [c.name, c.phone, c.code].some((v) => String(v ?? '').toLowerCase().includes(q)));
+  const entries = statement
+    ? [
+        ...statement.invoices.map((i) => ({ at: String(i.created_at), text: `Invoice ${i.invoice_number}`, amount: Number(i.total_cents), note: Number(i.balance_due_cents) > 0 ? `${formatLkr(Number(i.balance_due_cents))} unpaid` : 'Settled' })),
+        ...statement.payments.map((p) => ({ at: String(p.created_at), text: `Payment ${p.receipt_number}`, amount: -Number(p.amount_cents), note: String(p.payment_method).replace('_', ' ') })),
+        ...statement.returns.map((r) => ({ at: String(r.created_at), text: `Return ${r.return_number}`, amount: -Number(r.total_refund_cents), note: `From ${r.invoice_number}` })),
+      ].sort((a, b) => b.at.localeCompare(a.at))
+    : [];
 
   useEffect(() => {
     load();
@@ -78,7 +107,8 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
 
   async function handleRepayment(e: React.FormEvent) {
     e.preventDefault();
-    if (!payCustomer) return;
+    if (!payCustomer || busy) return;
+    setBusy(true);
     try {
       const res = await apiFetch<{ receipt_number: string }>(`/api/customers/${String(payCustomer.id)}/payments`, {
         method: 'POST',
@@ -86,6 +116,7 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
           branch_id: branchId,
           payment_method: payMethod,
           amount_cents: Math.round(Number(payAmountLkr) * 100),
+          idempotency_key: payKey.current,
         }),
       });
       pushToast({ type: 'success', title: `Receipt ${res.receipt_number} Issued`, description: 'Allocated to oldest unpaid invoices (not double-counted as sales)' });
@@ -94,6 +125,8 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
       load();
     } catch (err) {
       pushToast({ type: 'error', title: 'Payment Failed', description: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -109,6 +142,8 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
         </Button>
       </div>
 
+      <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone or code" aria-label="Search customers" className="w-full max-w-md px-3 py-2.5 rounded-xl border border-slate-300 dark:border-navy-600 bg-white dark:bg-navy-900 text-sm" />
+
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -123,7 +158,7 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-navy-800">
-              {customers.map((c) => (
+              {shown.map((c) => (
                 <tr key={String(c.id)}>
                   <td className="p-3.5">
                     <div className="font-bold">{String(c.name)}</div>
@@ -139,9 +174,9 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
                   </td>
                   <td className="p-3.5 text-right font-mono">{String(c.loyalty_points || 0)}</td>
                   <td className="p-3.5 text-right">
-                    <div className="flex justify-end gap-1.5">
-                      {Number(c.outstanding_balance_cents) > 0 && (
-                        <Button size="sm" variant="gold" onClick={() => { setPayCustomer(c); setPayAmountLkr((Number(c.outstanding_balance_cents) / 100).toFixed(2)); }}>
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {Number(c.outstanding_balance_cents) > 0 && can('edit') && (
+                        <Button size="sm" variant="gold" onClick={() => { payKey.current = createIdempotencyKey('cpay'); setPayCustomer(c); setPayAmountLkr((Number(c.outstanding_balance_cents) / 100).toFixed(2)); }}>
                           <CreditCard className="w-3.5 h-3.5" /> Collect
                         </Button>
                       )}
@@ -155,12 +190,19 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
                           <MessageCircle className="w-3.5 h-3.5" /> WA
                         </a>
                       )}
-                      <Button size="sm" variant="secondary" onClick={() => setEditCust(c)}>
-                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      <Button size="sm" variant="secondary" onClick={() => openStatement(c)}>
+                        <FileText className="w-3.5 h-3.5" /> Statement
                       </Button>
-                      <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveCust(c)}>
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
+                      {can('edit') && (
+                        <Button size="sm" variant="secondary" onClick={() => setEditCust(c)}>
+                          <Pencil className="w-3.5 h-3.5" /> Edit
+                        </Button>
+                      )}
+                      {can('delete') && c.id !== 'cust_walkin' && (
+                        <Button size="sm" variant="ghost" aria-label={`Remove ${String(c.name)}`} className="text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40" onClick={() => setRemoveCust(c)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -180,7 +222,7 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
             <option value="CONTRACTOR">Contractor</option>
             <option value="SPECIAL">Special VIP</option>
           </select>
-          <input type="number" value={creditLimitLkr} onChange={(e) => setCreditLimitLkr(e.target.value)} placeholder="Credit Limit (LKR)" className="px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+          <input type="number" min="0" step="0.01" disabled={!can('edit')} value={creditLimitLkr} onChange={(e) => setCreditLimitLkr(e.target.value)} placeholder="Credit limit (Rs., empty = no credit)" className="px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           <input type="number" value={creditDays} onChange={(e) => setCreditDays(e.target.value)} placeholder="Credit Period (Days)" className="px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           <div className="sm:col-span-2 flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>Cancel</Button>
@@ -191,6 +233,7 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
 
       <Modal open={Boolean(payCustomer)} onClose={() => setPayCustomer(null)} title={`Collect Credit Payment — ${String(payCustomer?.name || '')}`}>
         <form onSubmit={handleRepayment} className="space-y-4 text-xs">
+          {picker}
           <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-semibold">
             Current Outstanding Balance: {formatLkr(Number(payCustomer?.outstanding_balance_cents || 0))}
           </div>
@@ -199,12 +242,54 @@ export function CustomersPage({ selectedBranchId, branches }: { selectedBranchId
             <option value="BANK_TRANSFER">Bank Transfer</option>
             <option value="CHEQUE">Cheque</option>
           </select>
-          <input type="number" step="0.01" required value={payAmountLkr} onChange={(e) => setPayAmountLkr(e.target.value)} placeholder="Repayment Amount (LKR)" className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
+          <input type="number" step="0.01" min="0.01" max={Number(payCustomer?.outstanding_balance_cents || 0) / 100} required value={payAmountLkr} onChange={(e) => setPayAmountLkr(e.target.value)} placeholder="Repayment Amount (LKR)" className="w-full px-3 py-2 rounded-xl border dark:bg-navy-950 dark:border-navy-700 font-mono" />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setPayCustomer(null)}>Cancel</Button>
-            <Button type="submit" variant="gold">Record Payment & Allocate</Button>
+            <Button type="submit" variant="gold" disabled={busy}>{busy ? 'Saving…' : 'Record Payment'}</Button>
           </div>
         </form>
+      </Modal>
+      <Modal open={Boolean(statement)} onClose={() => setStatement(null)} title="Customer statement" maxWidth="max-w-3xl">
+        {statement && (
+          <>
+            <div className="flex justify-end mb-3">
+              <Button variant="gold" size="sm" onClick={() => printElement(document.getElementById('customer-statement')!, 'A4')}>Print / Save PDF</Button>
+            </div>
+            <div id="customer-statement" className="bg-white text-slate-900 p-4 rounded-xl text-xs">
+              <div className="flex flex-wrap justify-between gap-3 mb-4">
+                <div>
+                  <div className="font-bold text-base">{branding.name}</div>
+                  <div>Tel: {branding.phone}</div>
+                </div>
+                <div className="text-right">
+                  <div className="font-bold">{String(statement.customer.name)}</div>
+                  <div>{String(statement.customer.phone)}</div>
+                  <div>{formatDateTimeLK(new Date().toISOString())}</div>
+                </div>
+              </div>
+              <div className="flex justify-between p-3 mb-3 border border-slate-400 rounded-lg font-bold text-sm">
+                <span>Balance to pay</span>
+                <span>{formatLkr(Number(statement.customer.outstanding_balance_cents))}</span>
+              </div>
+              <table className="no-cards w-full">
+                <thead>
+                  <tr className="border-b border-slate-400 text-left"><th className="py-1.5">Date</th><th>Details</th><th className="text-right">Amount</th></tr>
+                </thead>
+                <tbody>
+                  {entries.map((e) => (
+                    <tr key={e.text} className="border-b border-slate-200">
+                      <td className="py-1.5 pr-2">{formatDateTimeLK(e.at)}</td>
+                      <td className="pr-2">{e.text}<div className="text-slate-500">{e.note}</div></td>
+                      <td className="text-right font-mono whitespace-nowrap">{e.amount < 0 ? '-' : ''}{formatLkr(Math.abs(e.amount))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {entries.length === 0 && <p className="py-4 text-center">No transactions yet.</p>}
+              <p className="mt-3 text-slate-500">Shows the latest 50 invoices, payments and returns.</p>
+            </div>
+          </>
+        )}
       </Modal>
       <EditRecordModal
         open={Boolean(editCust)}

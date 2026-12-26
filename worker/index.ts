@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { AppEnv, HonoVariables } from './types';
 import { authRoutes } from './routes/auth';
 import { branchRoutes } from './routes/branches';
@@ -17,6 +18,9 @@ import { seedDatabase } from './seed';
 
 export function createApp() {
   const app = new Hono<{ Bindings: AppEnv; Variables: HonoVariables }>();
+
+  // Largest real request is a 1000-row import; anything bigger is refused before it is parsed
+  app.use('/api/*', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: 'Request is too large' }, 413) }));
 
   // Security headers on all API responses
   app.use('/api/*', async (c, next) => {

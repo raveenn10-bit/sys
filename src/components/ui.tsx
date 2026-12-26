@@ -121,10 +121,17 @@ export function Modal({
   children: React.ReactNode;
   maxWidth?: string;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
+        <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4">
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -150,12 +157,13 @@ export function Modal({
               </div>
               <button
                 onClick={onClose}
+                aria-label="Close"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-navy-800 transition-transform duration-200 hover:rotate-90"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-6 overflow-y-auto">{children}</div>
+            <div className="p-4 sm:p-6 overflow-y-auto">{children}</div>
           </motion.div>
         </div>
       )}
@@ -197,7 +205,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ pushToast }}>
       {children}
-      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+      <div className="fixed top-4 inset-x-4 sm:left-auto sm:right-4 z-[60] flex flex-col gap-2 sm:max-w-sm sm:w-full pointer-events-none">
         <AnimatePresence>
           {toasts.map((t) => {
             const Icon =
@@ -224,7 +232,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={{ opacity: 0, x: 60, scale: 0.95 }}
                 transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-                className={clsx('toast-item relative overflow-hidden pointer-events-auto flex items-start gap-3 p-3.5 rounded-xl border shadow-xl backdrop-blur-md', color)}
+                className={clsx('toast-item relative overflow-hidden flex items-start gap-3 p-3.5 rounded-xl border shadow-xl backdrop-blur-md', color)}
               >
                 <Icon className="w-5 h-5 shrink-0 mt-0.5" />
                 <div className="flex-1 text-sm">
@@ -343,7 +351,7 @@ export function EditRecordModal({
                   pattern={f.type === 'pin' ? '\\d{4}' : undefined}
                   maxLength={f.type === 'pin' ? 4 : undefined}
                   minLength={f.type === 'password' ? 6 : undefined}
-                  step={f.type === 'money' ? '0.01' : undefined}
+                  step={f.type === 'money' ? '0.01' : f.type === 'number' ? 'any' : undefined}
                   min={f.type === 'money' || f.type === 'number' ? 0 : undefined}
                   required={f.required}
                   placeholder={f.placeholder}

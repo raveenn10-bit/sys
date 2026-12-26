@@ -102,7 +102,7 @@ export function ReportsPage({
   async function openInvoice(id: string) {
     try {
       const detail = await apiFetch<{ invoice: Row; items: Row[] }>(`/api/pos/invoices/${encodeURIComponent(id)}`);
-      setPrintData({ invoice: detail.invoice, items: detail.items, branding } as PrintableInvoiceData);
+      setPrintData({ ...detail, branding } as PrintableInvoiceData);
     } catch (err) {
       pushToast({ type: 'error', title: 'Could not open invoice', description: err instanceof Error ? err.message : 'Error' });
     }

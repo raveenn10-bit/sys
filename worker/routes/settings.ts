@@ -9,7 +9,7 @@ export const settingsRoutes = new Hono<{ Bindings: AppEnv; Variables: HonoVariab
 // Public branding read (for Login page logo & business name — exposes zero private data)
 settingsRoutes.get('/public-branding', async (c) => {
   const biz = await c.env.DB.prepare(
-    `SELECT name, tagline, logo_url, phone, business_hours, currency_code, currency_symbol, timezone, date_format
+    `SELECT name, tagline, logo_url, phone, business_hours, currency_code, currency_symbol, timezone, date_format, invoice_footer
      FROM businesses LIMIT 1`
   ).first();
   return c.json({ branding: biz });
